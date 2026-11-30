@@ -35,7 +35,7 @@
 - **Nguồn dữ liệu:** 100 ảnh trích ngẫu nhiên (`seed=16`) từ tập `COCO-2017 validation` thông qua `FiftyOne Dataset Zoo` (`include_id=True`, `include_license="url"`).
 - **Cách chia tập:**
   - Các mẫu thiếu hoặc không rõ giấy phép được gán `rights_status=review`, `role=excluded`.
-  - Các mẫu hợp lệ (`rights_status=allowed`) được chia thành `20` ảnh `dev` (kiểm tra ngưỡng/code) và `80` ảnh `pool` (kho ứng viên giả lập chưa gán nhãn).
+  - Các mẫu hợp lệ (`rights_status=allowed`) được chia thành `50` ảnh `dev` (kiểm tra ngưỡng/code) và `200` ảnh `pool` (kho ứng viên giả lập chưa gán nhãn; tổng `250` ảnh).
   - Nhãn Ground Truth (GT) của tập `pool` được tách riêng khỏi pipeline xếp hạng và chỉ mở sau khi đã khóa danh sách `K = 20` ảnh của cả hai phương pháp.
 - **Quyền sử dụng & Mô hình:**
   - Ảnh COCO sử dụng theo giấy phép Creative Commons gắn với từng mẫu (ghi chi tiết từng dòng trong `data_manifest.csv`). Chỉ các ảnh có `share_allowed=yes` (CC-BY / CC-BY-SA / Public Domain, không `-ND`) mới được dùng làm ảnh minh họa trong `evidence/`.
@@ -57,36 +57,35 @@
 
 ### Đối chứng và kết quả
 
-*(Sau khi chạy notebook Colab xong, mở `evidence/metrics_summary.json` và điền số liệu thật vào bảng dưới đây)*
-
-- **Điều kiện so sánh:** Cùng kho ứng viên `pool` (80 ảnh COCO-2017 validation), cùng ngân sách `K = 20` ảnh, cùng quy tắc xác minh (`conf >= 0.30, IoU >= 0.50`, GT `person` có `h < 32 px` hoặc `area < 1024 px²`).
+- **Điều kiện so sánh:** Cùng kho ứng viên `pool` (200 ảnh COCO-2017 validation), cùng ngân sách `K = 20` ảnh, cùng quy tắc xác minh (`conf >= 0.30, IoU >= 0.50`, GT `person` có `h < 32 px` hoặc `area < 1024 px²`).
 - **Đơn vị đếm:** Ảnh (`image`).
 
 | Phương pháp | Số ảnh đạt lỗi mục tiêu (`hits / K`) | Tỷ lệ (`%`) | Ghi chú |
 | :--- | :---: | :---: | :--- |
-| `baseline` (Ngẫu nhiên, `seed=16`) | `<ĐIỀN>/20` | `<ĐIỀN>%` | Đối chứng |
-| `proposed` (`ImageHash + Blur + CLIP + SSDLite`) | `<ĐIỀN>/20` | `<ĐIỀN>%` | Tất định (`seed=null`) |
-| **Chênh lệch (Proposed - Baseline)** | — | **`<ĐIỀN> điểm phần trăm`** | — |
+| `baseline` (Ngẫu nhiên, `seed=16`) | `3/20` | `15.0%` | Đối chứng |
+| `proposed` (`ImageHash + Blur + CLIP + SSDLite`) | `5/20` | `25.0%` | Tất định (`seed=null`) |
+| **Chênh lệch (Proposed - Baseline)** | — | **`+10.0 điểm phần trăm`** | — |
 
-- **Bằng chứng chi tiết:** Xem [evidence/selected.csv](./evidence/selected.csv) và 3 ảnh minh họa (`share_allowed=yes`) tại `evidence/fig_01.png`, `evidence/fig_02.png`, `evidence/fig_03.png`.
+- **Bằng chứng chi tiết:** Xem [evidence/selected.csv](./evidence/selected.csv), [evidence/metrics_summary.json](./evidence/metrics_summary.json) và 3 ảnh minh họa (`share_allowed=yes`) tại [evidence/fig_01.png](./evidence/fig_01.png), [evidence/fig_02.png](./evidence/fig_02.png), [evidence/fig_03.png](./evidence/fig_03.png).
 
 ### Phân tích lỗi và bước tiếp theo
 
 - **Ca sai / Hạn chế của phương pháp:**
-  - *Trường hợp thất bại (`evidence/fig_03.png`):* `CLIP` có thể chấm điểm cao cho các ảnh cảnh rộng ngoài trời (đường phố, công viên, bãi biển) không thực sự chứa người nhỏ bị sót, hoặc chỉ chứa các vật thể mảnh dễ gây nhầm (cột, biển báo, bóng người), dẫn đến chọn nhầm mẫu không có lỗi mục tiêu.
+  - *Trường hợp thất bại ([evidence/fig_03.png](./evidence/fig_03.png)):* `CLIP` có thể chấm điểm cao cho các ảnh cảnh rộng ngoài trời (đường phố, công viên, bãi biển) không thực sự chứa người nhỏ bị sót, hoặc chỉ chứa các vật thể mảnh dễ gây nhầm, dẫn đến chọn nhầm mẫu không có lỗi mục tiêu.
+  - *Phát hiện từ Ablation Study (`evidence/ablation.csv`):* `ablation_clip_only` đạt `11/20 (55.0%)` (`+40.0 điểm %`) và `ablation_lowconf_only` đạt `10/20 (50.0%)` (`+35.0 điểm %`), cao hơn `proposed_full` (`5/20 = 25.0%`). Nguyên nhân là do hệ số phạt `-0.10 * min(high_cnt, 3)` trong `proposed_full` đã loại nhầm nhiều ảnh phố đông người (vốn vừa có người gần tin cậy cao, vừa có người ở xa `< 32 px` bị sót).
   - *Giới hạn:* Bài thí nghiệm mới chứng minh hiệu quả **chọn đúng ảnh có lỗi** từ kho chưa gán nhãn, **chưa** kết luận tăng recall của mô hình sau huấn luyện lại.
-- **Bước tiếp theo:** Đưa tập `K = 20` ảnh đã chọn lên công cụ gán nhãn (CVAT) để hoàn thiện nhãn GT chính xác, sau đó kiểm chứng hiệu quả fine-tune hoặc áp dụng suy luận cắt lưới (SAHI) trên tập `test` độc lập.
+- **Bước tiếp theo:** Bỏ hoặc giảm hệ số phạt `high_cnt` để kết hợp thuần `CLIP + low-conf`, đưa tập `K = 20` ảnh đã chọn lên công cụ gán nhãn (CVAT) để hoàn thiện nhãn GT, sau đó kiểm chứng fine-tune hoặc áp dụng suy luận cắt lưới (SAHI) trên tập `test` độc lập.
 
 ### Demo và đóng góp
 
 - **Đóng góp (Làm cá nhân — Solo):**
   - `2A202603229` — Phan Hải Đăng: tự thiết kế giả thuyết, chuẩn bị script & notebook Colab, kiểm tra giấy phép dữ liệu (`data_manifest.csv`), chạy đối chứng `baseline` vs `proposed`, xác minh kết quả (`evidence/selected.csv`) và phân tích lỗi.
 - **Kịch bản demo:** Chạy `python src/validate_submission.py .`, mở `evidence/fig_01..03.png` giải thích 2 ca bắt trúng người nhỏ bị sót và 1 ca thất bại của `CLIP`.
-- **Thử thách bổ sung (+15 điểm — Phân tích ảnh hưởng từng thành phần):** Xem bảng kết quả tách thành phần trong `evidence/ablation.csv` (so sánh `baseline_random`, `ablation_clip_only`, `ablation_lowconf_only`, và `proposed_full` trên cùng `K = 20`):
+- **Thử thách bổ sung (+15 điểm — Phân tích ảnh hưởng từng thành phần):** Xem bảng kết quả tách thành phần trong [evidence/ablation.csv](./evidence/ablation.csv) (so sánh `baseline_random`, `ablation_clip_only`, `ablation_lowconf_only`, và `proposed_full` trên cùng `K = 20`):
 
 | Biến thể phương pháp | `hits / K` | Tỷ lệ (`%`) | Chênh vs Baseline (điểm %) |
 | :--- | :---: | :---: | :---: |
-| `baseline_random` | `<ĐIỀN>/20` | `<ĐIỀN>%` | `0.00` |
-| `ablation_clip_only` | `<ĐIỀN>/20` | `<ĐIỀN>%` | `<ĐIỀN>` |
-| `ablation_lowconf_only` | `<ĐIỀN>/20` | `<ĐIỀN>%` | `<ĐIỀN>` |
-| `proposed_full` | `<ĐIỀN>/20` | `<ĐIỀN>%` | `<ĐIỀN>` |
+| `baseline_random` | `3/20` | `15.0%` | `0.0` |
+| `ablation_clip_only` | `11/20` | `55.0%` | `+40.0` |
+| `ablation_lowconf_only` | `10/20` | `50.0%` | `+35.0` |
+| `proposed_full` | `5/20` | `25.0%` | `+10.0` |

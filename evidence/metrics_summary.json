@@ -1,0 +1,48 @@
+{
+  "baseline": {
+    "hits": 3,
+    "k": 20,
+    "rate_pct": 15.0
+  },
+  "proposed": {
+    "hits": 5,
+    "k": 20,
+    "rate_pct": 25.0
+  },
+  "diff_percentage_points": 10.0,
+  "ablation": [
+    {
+      "variant": "baseline_random",
+      "hits": 3,
+      "k": 20,
+      "rate_pct": 15.0,
+      "diff_vs_baseline_pp": 0.0
+    },
+    {
+      "variant": "ablation_clip_only",
+      "hits": 11,
+      "k": 20,
+      "rate_pct": 55.0,
+      "diff_vs_baseline_pp": 40.0
+    },
+    {
+      "variant": "ablation_lowconf_only",
+      "hits": 10,
+      "k": 20,
+      "rate_pct": 50.0,
+      "diff_vs_baseline_pp": 35.0
+    },
+    {
+      "variant": "proposed_full",
+      "hits": 5,
+      "k": 20,
+      "rate_pct": 25.0,
+      "diff_vs_baseline_pp": 10.0
+    }
+  ],
+  "figures": [
+    "evidence/fig_01.png",
+    "evidence/fig_02.png",
+    "evidence/fig_03.png"
+  ]
+}

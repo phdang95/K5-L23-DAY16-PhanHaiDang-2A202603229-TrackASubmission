@@ -1,0 +1,5 @@
+variant,hits,k,rate_pct,diff_vs_baseline_pp
+baseline_random,3,20,15.0,0.0
+ablation_clip_only,11,20,55.0,40.0
+ablation_lowconf_only,10,20,50.0,35.0
+proposed_full,5,20,25.0,10.0
