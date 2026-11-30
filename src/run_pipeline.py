@@ -451,8 +451,23 @@ def run_pipeline(repo_dir: Path, rights_checked_by: str) -> None:
 
     diff_pp = round(results_summary["proposed"]["rate_pct"] - results_summary["baseline"]["rate_pct"], 2)
 
-    # 6. Bonus (+15 pts): Ablation study across component variants (same K, post-lock)
+    # 6. Bonus (+15 pts): Ablation study + Full 2x2 Confusion Matrix across pool (same K, post-lock)
+    # Ground-truth error status for every image in pool (used strictly post-lock for evaluation)
+    pool_has_error: dict[str, bool] = {}
+    for sid in pool_ids:
+        if sid not in detector_cache:
+            pil_img = Image.open(pool_meta[sid]["filepath"]).convert("RGB")
+            with torch.no_grad():
+                out = detector([to_tensor(pil_img).to(device)])[0]
+            p_boxes = [b for b, l in zip(out["boxes"].cpu().tolist(), out["labels"].cpu().tolist()) if l == COCO_PERSON_LABEL]
+            p_scores = [s for s, l in zip(out["scores"].cpu().tolist(), out["labels"].cpu().tolist()) if l == COCO_PERSON_LABEL]
+            detector_cache[sid] = (p_boxes, p_scores)
+        p_boxes, p_scores = detector_cache[sid]
+        has_err, _ = verify_missed_small_person(pool_gt_hidden[sid], p_boxes, p_scores)
+        pool_has_error[sid] = has_err
+
     ablation_rows: list[dict[str, Any]] = []
+    cm_rows: list[dict[str, Any]] = []
     ablation_variants = [
         ("baseline_random", baseline_ids),
         ("ablation_clip_only", [x["sample_id"] for x in sorted(scored_candidates, key=lambda x: (-x["clip_only"], x["sample_id"]))[:k_actual]]),
@@ -460,19 +475,35 @@ def run_pipeline(repo_dir: Path, rights_checked_by: str) -> None:
         ("proposed_full", proposed_ids),
     ]
     for v_name, v_ids in ablation_variants:
-        v_hits = 0
-        for sid in v_ids:
-            p_boxes, p_scores = detector_cache[sid]
-            has_err, _ = verify_missed_small_person(pool_gt_hidden[sid], p_boxes, p_scores)
-            if has_err:
-                v_hits += 1
-        v_rate = round((v_hits / k_actual) * 100.0, 2) if k_actual > 0 else 0.0
+        v_set = set(v_ids)
+        tp = sum(1 for sid in pool_ids if sid in v_set and pool_has_error[sid])
+        fp = sum(1 for sid in pool_ids if sid in v_set and not pool_has_error[sid])
+        fn = sum(1 for sid in pool_ids if sid not in v_set and pool_has_error[sid])
+        tn = sum(1 for sid in pool_ids if sid not in v_set and not pool_has_error[sid])
+
+        prec = round((tp / (tp + fp)) * 100.0, 2) if (tp + fp) > 0 else 0.0
+        rec = round((tp / (tp + fn)) * 100.0, 2) if (tp + fn) > 0 else 0.0
+        f1 = round((2 * prec * rec / (prec + rec)), 2) if (prec + rec) > 0 else 0.0
+        spec = round((tn / (tn + fp)) * 100.0, 2) if (tn + fp) > 0 else 0.0
+
         ablation_rows.append({
             "variant": v_name,
-            "hits": v_hits,
+            "hits": tp,
             "k": k_actual,
-            "rate_pct": v_rate,
-            "diff_vs_baseline_pp": round(v_rate - results_summary["baseline"]["rate_pct"], 2),
+            "rate_pct": prec,
+            "diff_vs_baseline_pp": round(prec - results_summary["baseline"]["rate_pct"], 2),
+        })
+        cm_rows.append({
+            "variant": v_name,
+            "pool_total": len(pool_ids),
+            "tp": tp,
+            "fp": fp,
+            "fn": fn,
+            "tn": tn,
+            "precision_pct": prec,
+            "recall_pct": rec,
+            "f1_pct": f1,
+            "specificity_pct": spec,
         })
 
     ablation_path = evidence_dir / "ablation.csv"
@@ -481,11 +512,75 @@ def run_pipeline(repo_dir: Path, rights_checked_by: str) -> None:
         writer.writeheader()
         writer.writerows(ablation_rows)
 
+    cm_path = evidence_dir / "confusion_matrix.csv"
+    with open(cm_path, "w", newline="", encoding="utf-8") as f:
+        writer = csv.DictWriter(
+            f, fieldnames=["variant", "pool_total", "tp", "fp", "fn", "tn", "precision_pct", "recall_pct", "f1_pct", "specificity_pct"]
+        )
+        writer.writeheader()
+        writer.writerows(cm_rows)
+
+    # Plot 2x2 Confusion Matrices for all 4 methods
+    fig_cm, axes = plt.subplots(2, 2, figsize=(11, 9))
+    for ax, cm in zip(axes.flat, cm_rows):
+        mat = np.array([[cm["tp"], cm["fp"]], [cm["fn"], cm["tn"]]])
+        ax.imshow(mat, cmap="Blues", vmin=0, vmax=max(1, len(pool_ids)))
+        labels_txt = [[f"TP\n{cm['tp']}", f"FP\n{cm['fp']}"], [f"FN\n{cm['fn']}", f"TN\n{cm['tn']}"]]
+        for r_i in range(2):
+            for c_i in range(2):
+                val = mat[r_i, c_i]
+                txt_col = "white" if val > len(pool_ids) * 0.45 else "black"
+                ax.text(c_i, r_i, labels_txt[r_i][c_i], ha="center", va="center", color=txt_col, fontsize=11, fontweight="bold")
+        ax.set_xticks([0, 1])
+        ax.set_xticklabels(["Has Error (GT=1)", "No Error (GT=0)"])
+        ax.set_yticks([0, 1])
+        ax.set_yticklabels(["Selected (K=20)", "Not Selected"])
+        ax.set_title(
+            f"{cm['variant']}\nPrec@20={cm['precision_pct']}% | Rec@20={cm['recall_pct']}% | F1={cm['f1_pct']}%",
+            fontsize=10, fontweight="bold"
+        )
+    plt.suptitle("Day 16 Track A — Selection Confusion Matrix Comparison (Pool N=200, K=20)", fontsize=12, fontweight="bold")
+    plt.tight_layout()
+    fig_cm.savefig(evidence_dir / "confusion_matrices.png", dpi=150, bbox_inches="tight")
+    plt.close(fig_cm)
+
+    # 7. Human Check Template Sheet (for manual verification / audit)
+    hc_rows: list[dict[str, str]] = []
+    for row in selected_rows:
+        sid = row["sample_id"]
+        hc_rows.append({
+            "method": row["method"],
+            "rank": row["rank"],
+            "sample_id": sid,
+            "source_item_id": pool_meta[sid]["source_item_id"],
+            "share_allowed": pool_meta[sid]["share_allowed"],
+            "auto_verified": row["verified"],
+            "human_has_small_person": "",
+            "human_missed_by_detector": "",
+            "human_failure_reason": "",
+            "agreement_with_auto": "",
+            "checked_by": rights_checked_by,
+            "notes": "",
+        })
+    hc_path = evidence_dir / "human_check_sheet.csv"
+    with open(hc_path, "w", newline="", encoding="utf-8") as f:
+        writer = csv.DictWriter(
+            f,
+            fieldnames=[
+                "method", "rank", "sample_id", "source_item_id", "share_allowed",
+                "auto_verified", "human_has_small_person", "human_missed_by_detector",
+                "human_failure_reason", "agreement_with_auto", "checked_by", "notes",
+            ],
+        )
+        writer.writeheader()
+        writer.writerows(hc_rows)
+
     metrics_out = {
         "baseline": results_summary["baseline"],
         "proposed": results_summary["proposed"],
         "diff_percentage_points": diff_pp,
         "ablation": ablation_rows,
+        "confusion_matrices": cm_rows,
         "figures": [spec[3] for spec in fig_specs],
     }
     with open(evidence_dir / "metrics_summary.json", "w", encoding="utf-8") as f:

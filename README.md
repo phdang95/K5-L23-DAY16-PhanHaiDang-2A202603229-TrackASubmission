@@ -66,7 +66,13 @@
 | `proposed` (`ImageHash + Blur + CLIP + SSDLite`) | `5/20` | `25.0%` | Tất định (`seed=null`) |
 | **Chênh lệch (Proposed - Baseline)** | — | **`+10.0 điểm phần trăm`** | — |
 
-- **Bằng chứng chi tiết:** Xem [evidence/selected.csv](./evidence/selected.csv), [evidence/metrics_summary.json](./evidence/metrics_summary.json) và 3 ảnh minh họa (`share_allowed=yes`) tại [evidence/fig_01.png](./evidence/fig_01.png), [evidence/fig_02.png](./evidence/fig_02.png), [evidence/fig_03.png](./evidence/fig_03.png).
+- **Bằng chứng chi tiết:** Xem [evidence/selected.csv](./evidence/selected.csv), [evidence/metrics_summary.json](./evidence/metrics_summary.json), [evidence/confusion_matrix.csv](./evidence/confusion_matrix.csv), [evidence/confusion_matrices.png](./evidence/confusion_matrices.png), mẫu kiểm tra thủ công [evidence/human_check_sheet.csv](./evidence/human_check_sheet.csv), và 3 ảnh minh họa (`share_allowed=yes`) tại [evidence/fig_01.png](./evidence/fig_01.png), [evidence/fig_02.png](./evidence/fig_02.png), [evidence/fig_03.png](./evidence/fig_03.png).
+
+- **Đánh giá Confusion Matrix 2×2 trên toàn kho `pool` (`N = 200`, `K = 20`):**
+  - Coi mỗi phương pháp chọn là bộ phân loại nhị phân (`Selected = 1` cho 20 ảnh chọn, `Selected = 0` cho 180 ảnh còn lại) so với trạng thái lỗi thật (`Has Error = 1/0`).
+  - `TP`: chọn trúng ảnh lỗi; `FP`: chọn nhầm ảnh không lỗi; `FN`: bỏ sót ảnh lỗi trong 180 ảnh còn lại; `TN`: bỏ qua đúng ảnh không lỗi.
+  - Chi tiết `TP, FP, FN, TN, Precision@20, Recall@20, F1@20, Specificity` lưu tại [evidence/confusion_matrix.csv](./evidence/confusion_matrix.csv) và biểu đồ [evidence/confusion_matrices.png](./evidence/confusion_matrices.png).
+- **Mẫu kiểm tra thủ công (Human Check):** [evidence/human_check_sheet.csv](./evidence/human_check_sheet.csv) xuất sẵn 40 dòng (`baseline` + `proposed`) kèm các cột `human_has_small_person`, `human_missed_by_detector`, `human_failure_reason`, `agreement_with_auto` để đối chiếu chéo với kết quả tự động.
 
 ### Phân tích lỗi và bước tiếp theo
 
