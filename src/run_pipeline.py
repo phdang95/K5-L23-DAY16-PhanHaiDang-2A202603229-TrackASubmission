@@ -36,8 +36,8 @@ from torchvision.transforms.functional import to_tensor
 
 # --- Fixed Protocol Constants ---
 SEED = 16
-MAX_SAMPLES = 100
-DEV_COUNT = 20
+MAX_SAMPLES = 250
+DEV_COUNT = 50
 K_BUDGET = 20
 CONF_THRESH = 0.30
 LOW_CONF_MIN = 0.15
@@ -86,7 +86,17 @@ def compute_iou(box_a: list[float], box_b: list[float]) -> float:
 def extract_gt_person_boxes(sample: Any, width: int, height: int) -> list[list[float]]:
     """Convert FiftyOne relative [x, y, w, h] detections for 'person' to pixel [x1, y1, x2, y2]."""
     boxes: list[list[float]] = []
-    dets = getattr(sample, "ground_truth", None)
+    dets = None
+    for fname in ("ground_truth", "detections"):
+        if fname in sample.field_names and getattr(sample[fname], "detections", None) is not None:
+            dets = sample[fname]
+            break
+    if dets is None:
+        for fname in sample.field_names:
+            val = sample[fname]
+            if hasattr(val, "detections") and val.detections is not None:
+                dets = val
+                break
     if dets is None or not getattr(dets, "detections", None):
         return boxes
     for det in dets.detections:
@@ -187,7 +197,7 @@ def run_pipeline(repo_dir: Path, rights_checked_by: str) -> None:
         seed=SEED,
         include_id=True,
         include_license="url",
-        dataset_name="day16-coco-100",
+        dataset_name="day16-coco-250",
     )
 
     manifest_rows: list[dict[str, str]] = []
@@ -405,14 +415,14 @@ def run_pipeline(repo_dir: Path, rights_checked_by: str) -> None:
         rate = (hits / k_actual) * 100.0 if k_actual > 0 else 0.0
         results_summary[method_name] = {"hits": hits, "k": k_actual, "rate_pct": round(rate, 2)}
 
-    # 5. Generate 3 shareable evidence figures (2 True Hits, 1 Failure Case)
+    # 5. Generate 3 shareable evidence figures (up to 2 True Hits + fill remaining to 3 with Failure/Limit cases)
     fig_specs: list[tuple[str, list[list[float]], str, str]] = []
     for i, (sid, m_gt) in enumerate(shareable_hits[:2], start=1):
         fig_specs.append((sid, m_gt, f"Proposed Hit #{i} (Missed Small Person)", f"evidence/fig_{i:02d}.png"))
-    if shareable_misses:
-        sid_fail, m_gt_fail = shareable_misses[0]
+    need_more = 3 - len(fig_specs)
+    for j, (sid_fail, m_gt_fail) in enumerate(shareable_misses[:need_more], start=1):
         fig_num = len(fig_specs) + 1
-        fig_specs.append((sid_fail, m_gt_fail, "Proposed Failure / Limit Case (No Missed Small Person)", f"evidence/fig_{fig_num:02d}.png"))
+        fig_specs.append((sid_fail, m_gt_fail, f"Proposed Failure / Limit Case #{j} (No Missed Small Person)", f"evidence/fig_{fig_num:02d}.png"))
 
     ref_map: dict[str, str] = {}
     for sid, m_gt, tag, rel_path in fig_specs:
