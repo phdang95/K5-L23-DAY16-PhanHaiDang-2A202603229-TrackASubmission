@@ -12,10 +12,12 @@
 
 - **Phạm vi & Định nghĩa lỗi mục tiêu:** Mô hình phát hiện đối tượng nhẹ `ssdlite320_mobilenet_v3_large` (Torchvision) thường bỏ sót lớp `person` ở xa hoặc có kích thước nhỏ (`chiều cao < 32 px` hoặc `diện tích < 1024 px²`) tại ngưỡng `conf >= 0.30` và `IoU >= 0.50`. Nguyên nhân kỹ thuật: đầu vào bị resize xuống `320x320` và stride lớn của feature map làm mất đặc trưng không gian của các đối tượng nhỏ.
 - **Giả thuyết:** Khi mô phỏng kho ứng viên chưa gán nhãn, việc kết hợp lọc trùng (`ImageHash`), lọc ảnh quá mờ (`Laplacian variance`), điểm tương đồng ngữ cảnh cảnh rộng/người ở xa từ `CLIP ViT-B/32`, và tín hiệu bất định từ `SSDLite320` (`0.15 <= conf < 0.45`) sẽ chọn được tỷ lệ ảnh chứa lỗi người nhỏ cao hơn so với lấy mẫu ngẫu nhiên trên cùng ngân sách `K = 20`.
-- **Tài liệu kỹ thuật tham khảo:**
-  1. Radford et al. (2021), *Learning Transferable Visual Models From Natural Language Supervision* (CLIP) — cơ sở dùng zero-shot text-image cosine similarity để truy vấn ngữ cảnh cảnh rộng có người ở xa mà không cần nhãn.
-  2. Lin et al. (2014), *Microsoft COCO: Common Objects in Context* — định nghĩa thang kích thước đối tượng nhỏ (`area < 32² = 1024 px²`).
-  3. Howard et al. (2019), *Searching for MobileNetV3* — kiến trúc nền của `SSDLite320`.
+- **Tài liệu kỹ thuật tham khảo (đọc miễn phí trên arXiv):**
+  1. **Liu et al. (2016)**, *SSD: Single Shot MultiBox Detector* — chỉ ra hạn chế của SSD với vật thể nhỏ do tầng nông thiếu ngữ cảnh và tầng sâu mất độ phân giải ([Abstract](https://arxiv.org/abs/1512.02325) | [PDF](https://arxiv.org/pdf/1512.02325.pdf)).
+  2. **Fu et al. (2017)**, *DSSD: Deconvolutional Single Shot Detector* — phân tích nguyên nhân SSD yếu ở vật thể nhỏ và cách bổ sung kết nối top-down ([Abstract](https://arxiv.org/abs/1701.06659) | [PDF](https://arxiv.org/pdf/1701.06659.pdf)).
+  3. **Howard et al. (2019)**, *Searching for MobileNetV3* — kiến trúc MobileNetV3 tích hợp vào đầu phát hiện **SSDLite** ([Abstract](https://arxiv.org/abs/1905.02244) | [PDF](https://arxiv.org/pdf/1905.02244.pdf)).
+  4. **Radford et al. (2021)**, *Learning Transferable Visual Models From Natural Language Supervision (CLIP)* — cơ sở dùng zero-shot text-image cosine similarity truy vấn ảnh không cần nhãn ([Abstract](https://arxiv.org/abs/2103.00020) | [PDF](https://arxiv.org/pdf/2103.00020.pdf)).
+  5. **Lin et al. (2014)**, *Microsoft COCO: Common Objects in Context* — nguồn dữ liệu và định nghĩa vật thể nhỏ `area < 32² = 1024 px²` ([Abstract](https://arxiv.org/abs/1405.0312) | [PDF](https://arxiv.org/pdf/1405.0312.pdf)).
 
 ### Dữ liệu và quyền sử dụng
 
