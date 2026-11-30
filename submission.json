@@ -11,12 +11,12 @@
       "seed": 16
     },
     "proposed": {
-      "name": "ImageHash dedup + Laplacian Blur + CLIP ViT-B/32 + SSDLite320 low-confidence",
+      "name": "ImageHash dedup + Laplacian Blur + CLIP ViT-B/32 + YOLO26n low-confidence",
       "seed": null
     },
     "split_rule": "Tải 250 ảnh COCO-2017 validation (seed=16), loại ảnh chưa rõ quyền vào excluded; chia 50 ảnh đầu làm dev, 200 ảnh còn lại làm pool (tách riêng nhãn GT khỏi bước xếp hạng).",
-    "verification_rule": "Đối chiếu nhãn gốc COCO và dự đoán của torchvision ssdlite320_mobilenet_v3_large sau khi khóa danh sách. Ngưỡng tin cậy 0.30 và IoU 0.50.",
-    "k": 20,
-    "target_failure": "Ảnh có ít nhất một người GT (person) kích thước nhỏ (chiều cao < 32 px hoặc diện tích < 1024 px2) mà SSDLite320 bỏ sót (IoU < 0.50 tại conf >= 0.30)."
+    "verification_rule": "Đối chiếu nhãn gốc COCO và dự đoán của Ultralytics YOLO26n (yolo26n.pt) sau khi khóa danh sách. Ngưỡng tin cậy 0.30 và IoU 0.50.",
+    "k": 40,
+    "target_failure": "Ảnh có ít nhất một người GT (person) kích thước nhỏ (chiều cao < 32 px hoặc diện tích < 1024 px2) mà YOLO26n bỏ sót (IoU < 0.50 tại conf >= 0.30)."
   }
 }

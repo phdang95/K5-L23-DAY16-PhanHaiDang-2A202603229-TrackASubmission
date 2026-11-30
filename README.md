@@ -21,8 +21,8 @@
 
 ### Vấn đề và nghiên cứu
 
-- **Phạm vi & Định nghĩa lỗi mục tiêu:** Mô hình phát hiện đối tượng nhẹ `ssdlite320_mobilenet_v3_large` (Torchvision) thường bỏ sót lớp `person` ở xa hoặc có kích thước nhỏ (`chiều cao < 32 px` hoặc `diện tích < 1024 px²`) tại ngưỡng `conf >= 0.30` và `IoU >= 0.50`. Nguyên nhân kỹ thuật: đầu vào bị resize xuống `320x320` và stride lớn của feature map làm mất đặc trưng không gian của các đối tượng nhỏ.
-- **Giả thuyết:** Khi mô phỏng kho ứng viên chưa gán nhãn, việc kết hợp lọc trùng (`ImageHash`), lọc ảnh quá mờ (`Laplacian variance`), điểm tương đồng ngữ cảnh cảnh rộng/người ở xa từ `CLIP ViT-B/32`, và tín hiệu bất định từ `SSDLite320` (`0.15 <= conf < 0.45`) sẽ chọn được tỷ lệ ảnh chứa lỗi người nhỏ cao hơn so với lấy mẫu ngẫu nhiên trên cùng ngân sách `K = 20`.
+- **Phạm vi & Định nghĩa lỗi mục tiêu:** Mô hình phát hiện đối tượng nhẹ **Ultralytics `YOLO26n` (`yolo26n.pt`)** vẫn có thể bỏ sót lớp `person` ở xa hoặc có kích thước nhỏ (`chiều cao < 32 px` hoặc `diện tích < 1024 px²`) tại ngưỡng `conf >= 0.30` và `IoU >= 0.50` trong các cảnh đông người hoặc bị mờ/che khuất.
+- **Giả thuyết:** Khi mô phỏng kho ứng viên chưa gán nhãn (`pool = 200`), việc kết hợp lọc trùng (`ImageHash`), lọc ảnh quá mờ (`Laplacian variance`), điểm tương đồng ngữ cảnh cảnh rộng/người ở xa từ `CLIP ViT-B/32`, và tín hiệu bất định từ `YOLO26n` (`0.15 <= conf < 0.45`) sẽ chọn được tỷ lệ ảnh chứa lỗi người nhỏ cao hơn so với lấy mẫu ngẫu nhiên trên cùng ngân sách `K = 40` (tăng từ 20 lên 40 để đánh giá `Confusion Matrix` & `Recall@K` có ý nghĩa thống kê hơn).
 - **Tài liệu kỹ thuật tham khảo (đọc miễn phí trên arXiv):**
   1. **Liu et al. (2016)**, *SSD: Single Shot MultiBox Detector* — chỉ ra hạn chế của SSD với vật thể nhỏ do tầng nông thiếu ngữ cảnh và tầng sâu mất độ phân giải ([Abstract](https://arxiv.org/abs/1512.02325) | [PDF](https://arxiv.org/pdf/1512.02325.pdf)).
   2. **Fu et al. (2017)**, *DSSD: Deconvolutional Single Shot Detector* — phân tích nguyên nhân SSD yếu ở vật thể nhỏ và cách bổ sung kết nối top-down ([Abstract](https://arxiv.org/abs/1701.06659) | [PDF](https://arxiv.org/pdf/1701.06659.pdf)).
@@ -57,41 +57,41 @@
 
 ### Đối chứng và kết quả
 
-- **Điều kiện so sánh:** Cùng kho ứng viên `pool` (200 ảnh COCO-2017 validation), cùng ngân sách `K = 20` ảnh, cùng quy tắc xác minh (`conf >= 0.30, IoU >= 0.50`, GT `person` có `h < 32 px` hoặc `area < 1024 px²`).
+- **Điều kiện so sánh:** Cùng kho ứng viên `pool` (200 ảnh COCO-2017 validation), cùng ngân sách `K = 40` ảnh, cùng quy tắc xác minh (`YOLO26n`, `conf >= 0.30, IoU >= 0.50`, GT `person` có `h < 32 px` hoặc `area < 1024 px²`).
 - **Đơn vị đếm:** Ảnh (`image`).
 
 | Phương pháp | Số ảnh đạt lỗi mục tiêu (`hits / K`) | Tỷ lệ (`%`) | Ghi chú |
 | :--- | :---: | :---: | :--- |
-| `baseline` (Ngẫu nhiên, `seed=16`) | `3/20` | `15.0%` | Đối chứng |
-| `proposed` (`ImageHash + Blur + CLIP + SSDLite`) | `5/20` | `25.0%` | Tất định (`seed=null`) |
-| **Chênh lệch (Proposed - Baseline)** | — | **`+10.0 điểm phần trăm`** | — |
+| `baseline` (Ngẫu nhiên, `seed=16`) | `<ĐIỀN>/40` | `<ĐIỀN>%` | Đối chứng |
+| `proposed` (`ImageHash + Blur + CLIP + YOLO26n`) | `<ĐIỀN>/40` | `<ĐIỀN>%` | Tất định (`seed=null`) |
+| **Chênh lệch (Proposed - Baseline)** | — | **`<ĐIỀN> điểm phần trăm`** | — |
 
 - **Bằng chứng chi tiết:** Xem [evidence/selected.csv](./evidence/selected.csv), [evidence/metrics_summary.json](./evidence/metrics_summary.json), [evidence/confusion_matrix.csv](./evidence/confusion_matrix.csv), [evidence/confusion_matrices.png](./evidence/confusion_matrices.png), mẫu kiểm tra thủ công [evidence/human_check_sheet.csv](./evidence/human_check_sheet.csv), và 3 ảnh minh họa (`share_allowed=yes`) tại [evidence/fig_01.png](./evidence/fig_01.png), [evidence/fig_02.png](./evidence/fig_02.png), [evidence/fig_03.png](./evidence/fig_03.png).
 
-- **Đánh giá Confusion Matrix 2×2 trên toàn kho `pool` (`N = 200`, `K = 20`):**
-  - Coi mỗi phương pháp chọn là bộ phân loại nhị phân (`Selected = 1` cho 20 ảnh chọn, `Selected = 0` cho 180 ảnh còn lại) so với trạng thái lỗi thật (`Has Error = 1/0`).
-  - `TP`: chọn trúng ảnh lỗi; `FP`: chọn nhầm ảnh không lỗi; `FN`: bỏ sót ảnh lỗi trong 180 ảnh còn lại; `TN`: bỏ qua đúng ảnh không lỗi.
-  - Chi tiết `TP, FP, FN, TN, Precision@20, Recall@20, F1@20, Specificity` lưu tại [evidence/confusion_matrix.csv](./evidence/confusion_matrix.csv) và biểu đồ [evidence/confusion_matrices.png](./evidence/confusion_matrices.png).
-- **Mẫu kiểm tra thủ công (Human Check):** [evidence/human_check_sheet.csv](./evidence/human_check_sheet.csv) xuất sẵn 40 dòng (`baseline` + `proposed`) kèm các cột `human_has_small_person`, `human_missed_by_detector`, `human_failure_reason`, `agreement_with_auto` để đối chiếu chéo với kết quả tự động.
+- **Đánh giá Confusion Matrix 2×2 trên toàn kho `pool` (`N = 200`, `K = 40`):**
+  - Coi mỗi phương pháp chọn là bộ phân loại nhị phân (`Selected = 1` cho 40 ảnh chọn, `Selected = 0` cho 160 ảnh còn lại) so với trạng thái lỗi thật (`Has Error = 1/0`).
+  - `TP`: chọn trúng ảnh lỗi; `FP`: chọn nhầm ảnh không lỗi; `FN`: bỏ sót ảnh lỗi trong 160 ảnh còn lại; `TN`: bỏ qua đúng ảnh không lỗi.
+  - Chi tiết `TP, FP, FN, TN, Precision@40, Recall@40, F1@40, Specificity` lưu tại [evidence/confusion_matrix.csv](./evidence/confusion_matrix.csv) và biểu đồ [evidence/confusion_matrices.png](./evidence/confusion_matrices.png).
+- **Mẫu kiểm tra thủ công (Human Check):** [evidence/human_check_sheet.csv](./evidence/human_check_sheet.csv) xuất sẵn 80 dòng (`40 baseline` + `40 proposed`) kèm các cột `human_has_small_person`, `human_missed_by_detector`, `human_failure_reason`, `agreement_with_auto` để đối chiếu chéo với kết quả tự động.
 
 ### Phân tích lỗi và bước tiếp theo
 
 - **Ca sai / Hạn chế của phương pháp:**
   - *Trường hợp thất bại ([evidence/fig_03.png](./evidence/fig_03.png)):* `CLIP` có thể chấm điểm cao cho các ảnh cảnh rộng ngoài trời (đường phố, công viên, bãi biển) không thực sự chứa người nhỏ bị sót, hoặc chỉ chứa các vật thể mảnh dễ gây nhầm, dẫn đến chọn nhầm mẫu không có lỗi mục tiêu.
-  - *Phát hiện từ Ablation Study (`evidence/ablation.csv`):* `ablation_clip_only` đạt `11/20 (55.0%)` (`+40.0 điểm %`) và `ablation_lowconf_only` đạt `10/20 (50.0%)` (`+35.0 điểm %`), cao hơn `proposed_full` (`5/20 = 25.0%`). Nguyên nhân là do hệ số phạt `-0.10 * min(high_cnt, 3)` trong `proposed_full` đã loại nhầm nhiều ảnh phố đông người (vốn vừa có người gần tin cậy cao, vừa có người ở xa `< 32 px` bị sót).
+  - *Hạn chế từ hệ số phạt `high_cnt`:* Hệ số phạt `-0.10 * min(high_cnt, 3)` có thể loại nhầm một số ảnh phố đông người (nơi vừa có người gần tin cậy cao, vừa có người ở xa `< 32 px` bị sót) — kiểm chứng chi tiết qua bảng `evidence/ablation.csv`.
   - *Giới hạn:* Bài thí nghiệm mới chứng minh hiệu quả **chọn đúng ảnh có lỗi** từ kho chưa gán nhãn, **chưa** kết luận tăng recall của mô hình sau huấn luyện lại.
-- **Bước tiếp theo:** Bỏ hoặc giảm hệ số phạt `high_cnt` để kết hợp thuần `CLIP + low-conf`, đưa tập `K = 20` ảnh đã chọn lên công cụ gán nhãn (CVAT) để hoàn thiện nhãn GT, sau đó kiểm chứng fine-tune hoặc áp dụng suy luận cắt lưới (SAHI) trên tập `test` độc lập.
+- **Bước tiếp theo:** Đưa tập `K = 40` ảnh đã chọn lên công cụ gán nhãn (CVAT) để hoàn thiện nhãn GT, sau đó kiểm chứng fine-tune `YOLO26n` hoặc áp dụng suy luận cắt lưới (SAHI) trên tập `test` độc lập.
 
 ### Demo và đóng góp
 
 - **Đóng góp (Làm cá nhân — Solo):**
   - `2A202603229` — Phan Hải Đăng: tự thiết kế giả thuyết, chuẩn bị script & notebook Colab, kiểm tra giấy phép dữ liệu (`data_manifest.csv`), chạy đối chứng `baseline` vs `proposed`, xác minh kết quả (`evidence/selected.csv`) và phân tích lỗi.
-- **Kịch bản demo:** Chạy `python src/validate_submission.py .`, mở `evidence/fig_01..03.png` giải thích 2 ca bắt trúng người nhỏ bị sót và 1 ca thất bại của `CLIP`.
-- **Thử thách bổ sung (+15 điểm — Phân tích ảnh hưởng từng thành phần):** Xem bảng kết quả tách thành phần trong [evidence/ablation.csv](./evidence/ablation.csv) (so sánh `baseline_random`, `ablation_clip_only`, `ablation_lowconf_only`, và `proposed_full` trên cùng `K = 20`):
+- **Kịch bản demo:** Chạy `python src/validate_submission.py .`, mở `evidence/confusion_matrices.png` và `evidence/fig_01..03.png` giải thích các ca bắt trúng người nhỏ bị sót và 1 ca thất bại của `CLIP`.
+- **Thử thách bổ sung (+15 điểm — Phân tích ảnh hưởng từng thành phần):** Xem bảng kết quả tách thành phần trong [evidence/ablation.csv](./evidence/ablation.csv) (so sánh `baseline_random`, `ablation_clip_only`, `ablation_lowconf_only`, và `proposed_full` trên cùng `K = 40`):
 
 | Biến thể phương pháp | `hits / K` | Tỷ lệ (`%`) | Chênh vs Baseline (điểm %) |
 | :--- | :---: | :---: | :---: |
-| `baseline_random` | `3/20` | `15.0%` | `0.0` |
-| `ablation_clip_only` | `11/20` | `55.0%` | `+40.0` |
-| `ablation_lowconf_only` | `10/20` | `50.0%` | `+35.0` |
-| `proposed_full` | `5/20` | `25.0%` | `+10.0` |
+| `baseline_random` | `<ĐIỀN>/40` | `<ĐIỀN>%` | `0.0` |
+| `ablation_clip_only` | `<ĐIỀN>/40` | `<ĐIỀN>%` | `<ĐIỀN>` |
+| `ablation_lowconf_only` | `<ĐIỀN>/40` | `<ĐIỀN>%` | `<ĐIỀN>` |
+| `proposed_full` | `<ĐIỀN>/40` | `<ĐIỀN>%` | `<ĐIỀN>` |

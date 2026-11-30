@@ -28,17 +28,13 @@ import numpy as np
 import open_clip
 import torch
 from PIL import Image
-from torchvision.models.detection import (
-    SSDLite320_MobileNet_V3_Large_Weights,
-    ssdlite320_mobilenet_v3_large,
-)
-from torchvision.transforms.functional import to_tensor
+from ultralytics import YOLO
 
 # --- Fixed Protocol Constants ---
 SEED = 16
 MAX_SAMPLES = 250
 DEV_COUNT = 50
-K_BUDGET = 20
+K_BUDGET = 40
 CONF_THRESH = 0.30
 LOW_CONF_MIN = 0.15
 IOU_THRESH = 0.50
@@ -46,7 +42,7 @@ SMALL_H_PX = 32.0
 SMALL_AREA_PX2 = 1024.0
 PHASH_MAX_DIST = 5
 BLUR_MIN_VAR = 20.0
-COCO_PERSON_LABEL = 1  # Torchvision COCO 91-class index for 'person'
+YOLO_PERSON_CLASS = 0  # Ultralytics COCO class index for 'person'
 
 
 def sha256_short(filepath: str, length: int = 12) -> str:
@@ -180,6 +176,14 @@ def draw_evidence_figure(
     plt.close(fig)
 
 
+def detect_persons(detector: YOLO, pil_img: Image.Image, device: str) -> tuple[list[list[float]], list[float]]:
+    """Run YOLO26n inference for class 'person' (class 0) and return (boxes_xyxy, scores)."""
+    res = detector.predict(pil_img, conf=LOW_CONF_MIN, classes=[YOLO_PERSON_CLASS], device=device, verbose=False)[0]
+    if res.boxes is None or len(res.boxes) == 0:
+        return ([], [])
+    return (res.boxes.xyxy.cpu().tolist(), res.boxes.conf.cpu().tolist())
+
+
 def run_pipeline(repo_dir: Path, rights_checked_by: str) -> None:
     evidence_dir = repo_dir / "evidence"
     evidence_dir.mkdir(parents=True, exist_ok=True)
@@ -285,11 +289,9 @@ def run_pipeline(repo_dir: Path, rights_checked_by: str) -> None:
     pool_ids = sorted(pool_meta.keys())
     baseline_ids = random.Random(SEED).sample(pool_ids, k_actual)
 
-    # 3. Proposed: ImageHash + Blur + CLIP + SSDLite320 (GT-free)
-    print("[INFO] Loading SSDLite320 and CLIP ViT-B/32...")
-    detector = ssdlite320_mobilenet_v3_large(
-        weights=SSDLite320_MobileNet_V3_Large_Weights.DEFAULT
-    ).to(device).eval()
+    # 3. Proposed: ImageHash + Blur + CLIP + YOLO26n (GT-free)
+    print("[INFO] Loading YOLO26n (yolo26n.pt) and CLIP ViT-B/32...")
+    detector = YOLO("yolo26n.pt")
 
     clip_model, _, clip_preprocess = open_clip.create_model_and_transforms(
         "ViT-B-32", pretrained="laion2b_s34b_b79k", device=device
@@ -329,15 +331,8 @@ def run_pipeline(repo_dir: Path, rights_checked_by: str) -> None:
             neg_sim = float((img_feat @ neg_feat.T).mean().item())
             clip_net = pos_sim - 0.3 * neg_sim
 
-            # SSDLite320 inference
-            det_in = [to_tensor(pil_img).to(device)]
-            out = detector(det_in)[0]
-            labels = out["labels"].cpu().tolist()
-            scores = out["scores"].cpu().tolist()
-            boxes = out["boxes"].cpu().tolist()
-
-        person_boxes = [b for b, l in zip(boxes, labels) if l == COCO_PERSON_LABEL]
-        person_scores = [s for s, l in zip(scores, labels) if l == COCO_PERSON_LABEL]
+        # YOLO26n inference
+        person_boxes, person_scores = detect_persons(detector, pil_img, device)
         detector_cache[sid] = (person_boxes, person_scores)
 
         high_cnt = sum(1 for s in person_scores if s >= 0.50)
@@ -386,11 +381,7 @@ def run_pipeline(repo_dir: Path, rights_checked_by: str) -> None:
         for rank_idx, sid in enumerate(id_list, start=1):
             if sid not in detector_cache:
                 pil_img = Image.open(pool_meta[sid]["filepath"]).convert("RGB")
-                with torch.no_grad():
-                    out = detector([to_tensor(pil_img).to(device)])[0]
-                p_boxes = [b for b, l in zip(out["boxes"].cpu().tolist(), out["labels"].cpu().tolist()) if l == COCO_PERSON_LABEL]
-                p_scores = [s for s, l in zip(out["scores"].cpu().tolist(), out["labels"].cpu().tolist()) if l == COCO_PERSON_LABEL]
-                detector_cache[sid] = (p_boxes, p_scores)
+                detector_cache[sid] = detect_persons(detector, pil_img, device)
 
             p_boxes, p_scores = detector_cache[sid]
             gt_boxes = pool_gt_hidden[sid]
@@ -457,11 +448,7 @@ def run_pipeline(repo_dir: Path, rights_checked_by: str) -> None:
     for sid in pool_ids:
         if sid not in detector_cache:
             pil_img = Image.open(pool_meta[sid]["filepath"]).convert("RGB")
-            with torch.no_grad():
-                out = detector([to_tensor(pil_img).to(device)])[0]
-            p_boxes = [b for b, l in zip(out["boxes"].cpu().tolist(), out["labels"].cpu().tolist()) if l == COCO_PERSON_LABEL]
-            p_scores = [s for s, l in zip(out["scores"].cpu().tolist(), out["labels"].cpu().tolist()) if l == COCO_PERSON_LABEL]
-            detector_cache[sid] = (p_boxes, p_scores)
+            detector_cache[sid] = detect_persons(detector, pil_img, device)
         p_boxes, p_scores = detector_cache[sid]
         has_err, _ = verify_missed_small_person(pool_gt_hidden[sid], p_boxes, p_scores)
         pool_has_error[sid] = has_err
@@ -534,12 +521,12 @@ def run_pipeline(repo_dir: Path, rights_checked_by: str) -> None:
         ax.set_xticks([0, 1])
         ax.set_xticklabels(["Has Error (GT=1)", "No Error (GT=0)"])
         ax.set_yticks([0, 1])
-        ax.set_yticklabels(["Selected (K=20)", "Not Selected"])
+        ax.set_yticklabels([f"Selected (K={k_actual})", "Not Selected"])
         ax.set_title(
-            f"{cm['variant']}\nPrec@20={cm['precision_pct']}% | Rec@20={cm['recall_pct']}% | F1={cm['f1_pct']}%",
+            f"{cm['variant']}\nPrec@{k_actual}={cm['precision_pct']}% | Rec@{k_actual}={cm['recall_pct']}% | F1={cm['f1_pct']}%",
             fontsize=10, fontweight="bold"
         )
-    plt.suptitle("Day 16 Track A — Selection Confusion Matrix Comparison (Pool N=200, K=20)", fontsize=12, fontweight="bold")
+    plt.suptitle(f"Day 16 Track A (YOLO26n) — Selection Confusion Matrix (Pool N={len(pool_ids)}, K={k_actual})", fontsize=12, fontweight="bold")
     plt.tight_layout()
     fig_cm.savefig(evidence_dir / "confusion_matrices.png", dpi=150, bbox_inches="tight")
     plt.close(fig_cm)
