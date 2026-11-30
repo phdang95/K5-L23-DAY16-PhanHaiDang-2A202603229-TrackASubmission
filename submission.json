@@ -1,0 +1,22 @@
+{
+  "schema": "day16-codex-v1",
+  "group_id": "2A202603229",
+  "track": "A",
+  "status": "partial",
+  "protocol": {
+    "pool": "coco-2017-validation-100-seed16-pool80",
+    "evaluation_unit": "image",
+    "baseline": {
+      "name": "Lấy mẫu ngẫu nhiên (Random Sampling)",
+      "seed": 16
+    },
+    "proposed": {
+      "name": "ImageHash dedup + Laplacian Blur + CLIP ViT-B/32 + SSDLite320 low-confidence",
+      "seed": null
+    },
+    "split_rule": "Tải 100 ảnh COCO-2017 validation (seed=16), loại ảnh chưa rõ quyền vào excluded; chia 20 ảnh đầu làm dev, 80 ảnh còn lại làm pool (tách riêng nhãn GT khỏi bước xếp hạng).",
+    "verification_rule": "Đối chiếu nhãn gốc COCO và dự đoán của torchvision ssdlite320_mobilenet_v3_large sau khi khóa danh sách. Ngưỡng tin cậy 0.30 và IoU 0.50.",
+    "k": 20,
+    "target_failure": "Ảnh có ít nhất một người GT (person) kích thước nhỏ (chiều cao < 32 px hoặc diện tích < 1024 px2) mà SSDLite320 bỏ sót (IoU < 0.50 tại conf >= 0.30)."
+  }
+}

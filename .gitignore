@@ -1,0 +1,18 @@
+# Virtual environments & caches
+.venv/
+venv/
+__pycache__/
+*.pyc
+.ipynb_checkpoints/
+
+# FiftyOne / downloaded dataset cache (do not push raw dataset)
+fiftyone/
+~/fiftyone/
+data/raw_images/
+data/pool_gt_hidden.json
+*.zip
+*.tar.gz
+
+# OS files
+.DS_Store
+Thumbs.db
