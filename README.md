@@ -4,6 +4,17 @@
 - **Họ và tên:** Phan Hải Đăng (Làm cá nhân / Solo)
 - **Track:** `A` — Tìm thêm dữ liệu cho lỗi bỏ sót người nhỏ
 
+## Bản đồ tệp đối chiếu Rubric (Slide 54)
+
+| Tiêu chí Rubric | Điểm | Tệp / Mục minh chứng trong Repo |
+| :--- | :---: | :--- |
+| **1. Hiểu vấn đề & nghiên cứu** | 20 | `README.md` (mục Vấn đề và nghiên cứu + 5 paper arXiv) |
+| **2. Dữ liệu & quyền sử dụng** | 20 | [data_manifest.csv](./data_manifest.csv) (16 cột kiểm quyền, `dev`/`pool`/`excluded`) |
+| **3. PoC & đối chứng** | 25 | [submission.json](./submission.json), [src/run_pipeline.py](./src/run_pipeline.py), [notebooks/day16_trackA_colab.ipynb](./notebooks/day16_trackA_colab.ipynb), [requirements.txt](./requirements.txt) |
+| **4. Kiểm chứng & phân tích lỗi** | 25 | [evidence/selected.csv](./evidence/selected.csv), `evidence/fig_01..03.png`, `README.md` (Đối chứng & Phân tích lỗi) |
+| **5. Demo & đóng góp** | 10 | `README.md` (mục Demo và đóng góp), [src/validate_submission.py](./src/validate_submission.py) |
+| **6. Thử thách bổ sung** | +15 | `evidence/ablation.csv` (so sánh tách thành phần: `CLIP-only` vs `LowConf-only` vs `Full`) |
+
 ---
 
 ## Khung báo cáo nộp bài
@@ -71,3 +82,11 @@
 - **Đóng góp (Làm cá nhân — Solo):**
   - `2A202603229` — Phan Hải Đăng: tự thiết kế giả thuyết, chuẩn bị script & notebook Colab, kiểm tra giấy phép dữ liệu (`data_manifest.csv`), chạy đối chứng `baseline` vs `proposed`, xác minh kết quả (`evidence/selected.csv`) và phân tích lỗi.
 - **Kịch bản demo:** Chạy `python src/validate_submission.py .`, mở `evidence/fig_01..03.png` giải thích 2 ca bắt trúng người nhỏ bị sót và 1 ca thất bại của `CLIP`.
+- **Thử thách bổ sung (+15 điểm — Phân tích ảnh hưởng từng thành phần):** Xem bảng kết quả tách thành phần trong `evidence/ablation.csv` (so sánh `baseline_random`, `ablation_clip_only`, `ablation_lowconf_only`, và `proposed_full` trên cùng `K = 20`):
+
+| Biến thể phương pháp | `hits / K` | Tỷ lệ (`%`) | Chênh vs Baseline (điểm %) |
+| :--- | :---: | :---: | :---: |
+| `baseline_random` | `<ĐIỀN>/20` | `<ĐIỀN>%` | `0.00` |
+| `ablation_clip_only` | `<ĐIỀN>/20` | `<ĐIỀN>%` | `<ĐIỀN>` |
+| `ablation_lowconf_only` | `<ĐIỀN>/20` | `<ĐIỀN>%` | `<ĐIỀN>` |
+| `proposed_full` | `<ĐIỀN>/20` | `<ĐIỀN>%` | `<ĐIỀN>` |

@@ -339,6 +339,8 @@ def run_pipeline(repo_dir: Path, rights_checked_by: str) -> None:
         scored_candidates.append({
             "sample_id": sid,
             "score": rank_score,
+            "clip_only": clip_net,
+            "lowconf_only": float(low_cnt) - 0.1 * float(high_cnt),
             "phash": phash_val,
             "lap_var": lap_var,
         })
@@ -438,10 +440,42 @@ def run_pipeline(repo_dir: Path, rights_checked_by: str) -> None:
         writer.writerows(selected_rows)
 
     diff_pp = round(results_summary["proposed"]["rate_pct"] - results_summary["baseline"]["rate_pct"], 2)
+
+    # 6. Bonus (+15 pts): Ablation study across component variants (same K, post-lock)
+    ablation_rows: list[dict[str, Any]] = []
+    ablation_variants = [
+        ("baseline_random", baseline_ids),
+        ("ablation_clip_only", [x["sample_id"] for x in sorted(scored_candidates, key=lambda x: (-x["clip_only"], x["sample_id"]))[:k_actual]]),
+        ("ablation_lowconf_only", [x["sample_id"] for x in sorted(scored_candidates, key=lambda x: (-x["lowconf_only"], x["sample_id"]))[:k_actual]]),
+        ("proposed_full", proposed_ids),
+    ]
+    for v_name, v_ids in ablation_variants:
+        v_hits = 0
+        for sid in v_ids:
+            p_boxes, p_scores = detector_cache[sid]
+            has_err, _ = verify_missed_small_person(pool_gt_hidden[sid], p_boxes, p_scores)
+            if has_err:
+                v_hits += 1
+        v_rate = round((v_hits / k_actual) * 100.0, 2) if k_actual > 0 else 0.0
+        ablation_rows.append({
+            "variant": v_name,
+            "hits": v_hits,
+            "k": k_actual,
+            "rate_pct": v_rate,
+            "diff_vs_baseline_pp": round(v_rate - results_summary["baseline"]["rate_pct"], 2),
+        })
+
+    ablation_path = evidence_dir / "ablation.csv"
+    with open(ablation_path, "w", newline="", encoding="utf-8") as f:
+        writer = csv.DictWriter(f, fieldnames=["variant", "hits", "k", "rate_pct", "diff_vs_baseline_pp"])
+        writer.writeheader()
+        writer.writerows(ablation_rows)
+
     metrics_out = {
         "baseline": results_summary["baseline"],
         "proposed": results_summary["proposed"],
         "diff_percentage_points": diff_pp,
+        "ablation": ablation_rows,
         "figures": [spec[3] for spec in fig_specs],
     }
     with open(evidence_dir / "metrics_summary.json", "w", encoding="utf-8") as f:
