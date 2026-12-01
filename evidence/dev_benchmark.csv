@@ -1,0 +1,6 @@
+strategy,dev_hits,dev_k,dev_precision_pct
+m2_yolo_lowconf,13,25,52.0
+m3_tiling_disagreement,13,25,52.0
+m4_dev_knn_clip,13,25,52.0
+m5_ensemble,13,25,52.0
+m1_clip_zeroshot,6,25,24.0

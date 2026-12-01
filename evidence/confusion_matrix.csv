@@ -1,0 +1,7 @@
+variant,pool_total,tp,fp,fn,tn,precision_pct,recall_pct,f1_pct,specificity_pct
+baseline_random,799,12,88,102,597,12.0,10.53,11.22,87.15
+m1_clip_zeroshot,799,45,55,69,630,45.0,39.47,42.05,91.97
+m2_yolo_lowconf,799,55,45,59,640,55.0,48.25,51.4,93.43
+m3_tiling_disagreement,799,62,38,52,647,62.0,54.39,57.95,94.45
+m4_dev_knn_clip,799,23,77,91,608,23.0,20.18,21.5,88.76
+m5_ensemble,799,61,39,53,646,61.0,53.51,57.01,94.31

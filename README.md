@@ -34,8 +34,8 @@
 
 - **Nguồn dữ liệu:** 100 ảnh trích ngẫu nhiên (`seed=16`) từ tập `COCO-2017 validation` thông qua `FiftyOne Dataset Zoo` (`include_id=True`, `include_license="url"`).
 - **Cách chia tập:**
-  - Các mẫu thiếu hoặc không rõ giấy phép được gán `rights_status=review`, `role=excluded`.
-  - Các mẫu hợp lệ (`rights_status=allowed`) được chia thành `200` ảnh `dev` (dùng đánh giá và tự động chọn mô hình tốt nhất trong 5 phương án) và `800` ảnh `pool` (kho ứng viên giả lập chưa gán nhãn; tổng `1,000` ảnh).
+  - Các mẫu thiếu hoặc không rõ giấy phép được gán `rights_status=review`, `role=excluded` (`1` ảnh trong tổng `1,000` ảnh COCO).
+  - Các mẫu hợp lệ (`rights_status=allowed`, `999` ảnh) được chia thành `200` ảnh `dev` (dùng đánh giá và tự động chọn mô hình tốt nhất trong 5 phương án) và `799` ảnh `pool` (kho ứng viên giả lập chưa gán nhãn).
   - Nhãn Ground Truth (GT) của tập `pool` được tách riêng khỏi pipeline xếp hạng và chỉ mở sau khi đã khóa danh sách `K = 100` ảnh của cả hai phương pháp.
 - **Quyền sử dụng & Mô hình:**
   - Ảnh COCO sử dụng theo giấy phép Creative Commons gắn với từng mẫu (ghi chi tiết từng dòng trong `data_manifest.csv`). Chỉ các ảnh có `share_allowed=yes` (CC-BY / CC-BY-SA / Public Domain, không `-ND`) mới được dùng làm ảnh minh họa trong `evidence/`.
@@ -57,28 +57,30 @@
 
 ### Đối chứng và kết quả
 
-- **Điều kiện so sánh:** Cùng kho ứng viên `pool` (800 ảnh COCO-2017 validation), cùng ngân sách `K = 100` ảnh, cùng quy tắc xác minh tự động bằng nhãn GT (`YOLO26n`, `conf >= 0.30, IoU >= 0.50`, GT `person` có `h < 32 px` hoặc `area < 1024 px²`).
+- **Điều kiện so sánh:** Cùng kho ứng viên `pool` (`799` ảnh COCO-2017 validation hợp lệ), cùng ngân sách `K = 100` ảnh, cùng quy tắc xác minh tự động bằng nhãn GT (`YOLO26n`, `conf >= 0.30, IoU >= 0.50`, GT `person` có `h < 32 px` hoặc `area < 1024 px²`).
 - **Đơn vị đếm:** Ảnh (`image`).
 
 | Phương pháp | Số ảnh đạt lỗi mục tiêu (`hits / K`) | Tỷ lệ (`%`) | Ghi chú |
 | :--- | :---: | :---: | :--- |
-| `baseline` (Ngẫu nhiên, `seed=16`) | `<ĐIỀN>/100` | `<ĐIỀN>%` | Đối chứng |
-| `proposed` (Tự động chọn trên `dev`: `<ĐIỀN>`) | `<ĐIỀN>/100` | `<ĐIỀN>%` | Tất định (`seed=null`) |
-| **Chênh lệch (Proposed - Baseline)** | — | **`<ĐIỀN> điểm phần trăm`** | — |
+| `baseline` (Ngẫu nhiên, `seed=16`) | `12/100` | `12.0%` | Đối chứng |
+| `proposed` (Tự động chọn trên `dev`: `m2_yolo_lowconf`) | `55/100` | `55.0%` | Tất định (`seed=null`) |
+| **Chênh lệch (Proposed - Baseline)** | — | **`+43.0 điểm phần trăm`** | — |
 
 - **Bằng chứng chi tiết:** Xem [evidence/selected.csv](./evidence/selected.csv), [evidence/dev_benchmark.csv](./evidence/dev_benchmark.csv), [evidence/metrics_summary.json](./evidence/metrics_summary.json), [evidence/confusion_matrix.csv](./evidence/confusion_matrix.csv), [evidence/confusion_matrices.png](./evidence/confusion_matrices.png), và 3 ảnh minh họa (`share_allowed=yes`) tại [evidence/fig_01.png](./evidence/fig_01.png), [evidence/fig_02.png](./evidence/fig_02.png), [evidence/fig_03.png](./evidence/fig_03.png).
 
-- **Đánh giá Confusion Matrix 2×2 trên toàn kho `pool` (`N = 800`, `K = 100`):**
-  - Coi mỗi phương pháp chọn là bộ phân loại nhị phân (`Selected = 1` cho 100 ảnh chọn, `Selected = 0` cho 700 ảnh còn lại) so với trạng thái lỗi thật (`Has Error = 1/0`).
-  - `TP`: chọn trúng ảnh lỗi; `FP`: chọn nhầm ảnh không lỗi; `FN`: bỏ sót ảnh lỗi trong 700 ảnh còn lại; `TN`: bỏ qua đúng ảnh không lỗi.
-  - Chi tiết `TP, FP, FN, TN, Precision@100, Recall@100, F1@100, Specificity` cho cả 6 phương án (`baseline_random` + `m1..m5`) lưu tại [evidence/confusion_matrix.csv](./evidence/confusion_matrix.csv) và biểu đồ [evidence/confusion_matrices.png](./evidence/confusion_matrices.png).
+- **Đánh giá Confusion Matrix 2×2 trên toàn kho `pool` (`N = 799`, `K = 100`, tổng số ảnh có lỗi thật = `114`):**
+  - Coi mỗi phương pháp chọn là bộ phân loại nhị phân (`Selected = 1` cho 100 ảnh chọn, `Selected = 0` cho 699 ảnh còn lại) so với trạng thái lỗi thật (`Has Error = 1/0`).
+  - `baseline_random`: `TP=12, FP=88, FN=102, TN=597` | `Prec@100=12.0%`, `Rec@100=10.53%`, `F1=11.22%`, `Spec=87.15%`.
+  - `proposed (m2_yolo_lowconf)`: `TP=55, FP=45, FN=59, TN=640` | `Prec@100=55.0%`, `Rec@100=48.25%`, `F1=51.40%`, `Spec=93.43%`.
+  - Chi tiết đầy đủ cả 6 phương án lưu tại [evidence/confusion_matrix.csv](./evidence/confusion_matrix.csv) và biểu đồ [evidence/confusion_matrices.png](./evidence/confusion_matrices.png).
 
 ### Phân tích lỗi và bước tiếp theo
 
 - **Ca sai / Hạn chế của phương pháp:**
-  - *Trường hợp thất bại ([evidence/fig_03.png](./evidence/fig_03.png)):* Một số ảnh cảnh rộng hoặc vật thể mảnh vẫn có thể bị chấm điểm cao dù không chứa lỗi người nhỏ thực sự.
+  - *Trường hợp thất bại ([evidence/fig_03.png](./evidence/fig_03.png)):* `m2_yolo_lowconf` có thể chọn nhầm ảnh có người tin cậy thấp (`0.15 <= conf < 0.45`) nhưng kích thước người thực tế lớn (`>= 32 px`, bị che khuất) hoặc vật thể gây nhầm, dẫn tới `FP=45/100`.
+  - *So sánh từ Ablation (`dev` vs `pool`):* Trên tập `dev` (`K=25`), 4 phương pháp `m2`, `m3`, `m4`, `m5` hòa nhau `13/25 (52.0%)`, nên cơ chế chọn tự động lấy `m2_yolo_lowconf`. Khi mở nhãn `pool` (`K=100`), `m3_tiling_disagreement` đạt cao nhất **`62/100 (62.0%, +50.0 điểm %)`** và `m5_ensemble` đạt **`61/100 (61.0%)`**, trong khi `m4_dev_knn_clip` chỉ đạt `23/100 (23.0%)` do vector trung bình `CLIP` bị loãng ngữ cảnh.
   - *Giới hạn:* Bài thí nghiệm mới chứng minh hiệu quả **chọn đúng ảnh có lỗi** từ kho chưa gán nhãn, **chưa** kết luận tăng recall của mô hình sau huấn luyện lại.
-- **Bước tiếp theo:** Đưa tập `K = 100` ảnh đã chọn lên công cụ gán nhãn (CVAT) để hoàn thiện nhãn GT, sau đó kiểm chứng fine-tune `YOLO26n` hoặc áp dụng suy luận cắt lưới (SAHI) trên tập `test` độc lập.
+- **Bước tiếp theo:** Dùng `m3_tiling_disagreement` / `m5_ensemble` làm bộ lọc chính, đưa tập `K = 100` ảnh đã chọn lên công cụ gán nhãn (CVAT) để hoàn thiện nhãn GT, sau đó kiểm chứng fine-tune `YOLO26n` hoặc áp dụng suy luận cắt lưới (SAHI) trên tập `test` độc lập.
 
 ### Demo và đóng góp
 
@@ -87,11 +89,11 @@
 - **Kịch bản demo:** Chạy `python src/validate_submission.py .`, mở `evidence/confusion_matrices.png` và `evidence/fig_01..03.png` giải thích các ca bắt trúng người nhỏ bị sót và 1 ca hạn chế.
 - **Thử thách bổ sung (+15 điểm — So sánh 5 mô hình tìm kiếm & Tự động chọn trên `dev`):** Xem bảng kết quả đầy đủ trong [evidence/ablation.csv](./evidence/ablation.csv) và [evidence/dev_benchmark.csv](./evidence/dev_benchmark.csv):
 
-| Biến thể phương pháp | `hits / K` | Tỷ lệ (`%`) | Chênh vs Baseline (điểm %) |
-| :--- | :---: | :---: | :---: |
-| `baseline_random` | `<ĐIỀN>/100` | `<ĐIỀN>%` | `0.0` |
-| `m1_clip_zeroshot` | `<ĐIỀN>/100` | `<ĐIỀN>%` | `<ĐIỀN>` |
-| `m2_yolo_lowconf` | `<ĐIỀN>/100` | `<ĐIỀN>%` | `<ĐIỀN>` |
-| `m3_tiling_disagreement` | `<ĐIỀN>/100` | `<ĐIỀN>%` | `<ĐIỀN>` |
-| `m4_dev_knn_clip` | `<ĐIỀN>/100` | `<ĐIỀN>%` | `<ĐIỀN>` |
-| `m5_ensemble` | `<ĐIỀN>/100` | `<ĐIỀN>%` | `<ĐIỀN>` |
+| Biến thể phương pháp | `hits / K` | Precision@100 | Recall@100 | F1@100 | Chênh vs Baseline (điểm %) |
+| :--- | :---: | :---: | :---: | :---: | :---: |
+| `baseline_random` | `12/100` | `12.0%` | `10.53%` | `11.22%` | `0.0` |
+| `m1_clip_zeroshot` | `45/100` | `45.0%` | `39.47%` | `42.05%` | `+33.0` |
+| `m2_yolo_lowconf` *(Auto-selected)* | `55/100` | `55.0%` | `48.25%` | `51.40%` | `+43.0` |
+| `m3_tiling_disagreement` | **`62/100`** | **`62.0%`** | **`54.39%`** | **`57.95%`** | **`+50.0`** |
+| `m4_dev_knn_clip` | `23/100` | `23.0%` | `20.18%` | `21.50%` | `+11.0` |
+| `m5_ensemble` | `61/100` | `61.0%` | `53.51%` | `57.01%` | `+49.0` |

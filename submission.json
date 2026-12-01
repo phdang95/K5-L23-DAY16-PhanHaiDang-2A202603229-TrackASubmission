@@ -11,7 +11,7 @@
       "seed": 16
     },
     "proposed": {
-      "name": "Auto-selected on dev from 5 candidates (CLIP, YOLO low-conf, 2x2 Tiling, Dev-kNN CLIP, Ensemble) + ImageHash dedup",
+      "name": "Auto-selected on dev (m2_yolo_lowconf) from 5 candidates + ImageHash dedup",
       "seed": null
     },
     "split_rule": "Tải 1000 ảnh COCO-2017 validation (seed=16), loại ảnh chưa rõ quyền vào excluded; chia 200 ảnh đầu làm dev, 800 ảnh còn lại làm pool (tách riêng nhãn GT khỏi bước xếp hạng).",
