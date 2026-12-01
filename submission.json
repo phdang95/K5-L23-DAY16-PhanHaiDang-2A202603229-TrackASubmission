@@ -4,19 +4,19 @@
   "track": "A",
   "status": "completed",
   "protocol": {
-    "pool": "coco-2017-validation-250-seed16-pool200",
+    "pool": "coco-2017-validation-1000-seed16-pool800",
     "evaluation_unit": "image",
     "baseline": {
       "name": "Lấy mẫu ngẫu nhiên (Random Sampling)",
       "seed": 16
     },
     "proposed": {
-      "name": "ImageHash dedup + Laplacian Blur + CLIP ViT-B/32 + YOLO26n low-confidence",
+      "name": "Auto-selected on dev from 5 candidates (CLIP, YOLO low-conf, 2x2 Tiling, Dev-kNN CLIP, Ensemble) + ImageHash dedup",
       "seed": null
     },
-    "split_rule": "Tải 250 ảnh COCO-2017 validation (seed=16), loại ảnh chưa rõ quyền vào excluded; chia 50 ảnh đầu làm dev, 200 ảnh còn lại làm pool (tách riêng nhãn GT khỏi bước xếp hạng).",
+    "split_rule": "Tải 1000 ảnh COCO-2017 validation (seed=16), loại ảnh chưa rõ quyền vào excluded; chia 200 ảnh đầu làm dev, 800 ảnh còn lại làm pool (tách riêng nhãn GT khỏi bước xếp hạng).",
     "verification_rule": "Đối chiếu nhãn gốc COCO và dự đoán của Ultralytics YOLO26n (yolo26n.pt) sau khi khóa danh sách. Ngưỡng tin cậy 0.30 và IoU 0.50.",
-    "k": 40,
+    "k": 100,
     "target_failure": "Ảnh có ít nhất một người GT (person) kích thước nhỏ (chiều cao < 32 px hoặc diện tích < 1024 px2) mà YOLO26n bỏ sót (IoU < 0.50 tại conf >= 0.30)."
   }
 }

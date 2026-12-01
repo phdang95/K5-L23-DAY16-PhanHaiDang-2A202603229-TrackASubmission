@@ -1,11 +1,17 @@
-"""Day 16 Track A — Solo Pipeline: Small-Person Missed-Detection Data Mining.
+"""Day 16 Track A — Solo Pipeline: Small-Person Missed-Detection Data Mining (YOLO26n, N=1000, K=100).
 
-Runs the full reproducible experiment without reading candidate pool GT during ranking:
-1. Loads 100 COCO-2017 validation images (seed=16) via FiftyOne, checks licenses.
-2. Splits allowed images into 20 dev + 80 pool; writes data_manifest.csv (UTF-8).
-3. Runs baseline (Random Sampling, seed=16) and proposed (ImageHash + Blur + CLIP + SSDLite320).
-4. Locks top-K=20 lists, then opens hidden GT to verify missed small persons (h < 32px or area < 1024px^2).
-5. Exports evidence/selected.csv, evidence/fig_01..03.png, evidence/metrics_summary.json, and updates submission.json.
+100% automated (no manual human check), zero leakage protocol:
+1. Loads 1000 COCO-2017 validation images (seed=16) via FiftyOne, checks licenses.
+2. Splits allowed images into 200 dev + 800 pool; writes data_manifest.csv (UTF-8).
+3. Evaluates 5 GT-free mining strategies on `dev` (200 images, allowed) and auto-picks the best model:
+   - m1_clip_zeroshot: CLIP ViT-B/32 wide-scene tiny-pedestrian similarity
+   - m2_yolo_lowconf: YOLO26n low-confidence uncertainty (0.15 <= conf < 0.45)
+   - m3_tiling_disagreement: 2x2 crop tiling YOLO26n vs full-image YOLO26n disagreement
+   - m4_dev_knn_clip: CLIP similarity to actual missed-small-person examples in `dev`
+   - m5_ensemble: Combined normalized score (CLIP + Tiling + LowConf + Dev-kNN + Blur + ImageHash dedup)
+4. Locks the winning strategy as `proposed` and compares against `baseline` (Random, seed=16) on `pool` (K=100).
+5. Post-lock: opens `pool_gt_hidden` to export selected.csv, ablation.csv, confusion_matrix.csv,
+   confusion_matrices.png, dev_benchmark.csv, fig_01..03.png, metrics_summary.json, and updates submission.json.
 """
 
 from __future__ import annotations
@@ -32,9 +38,10 @@ from ultralytics import YOLO
 
 # --- Fixed Protocol Constants ---
 SEED = 16
-MAX_SAMPLES = 250
-DEV_COUNT = 50
-K_BUDGET = 40
+MAX_SAMPLES = 1000
+DEV_COUNT = 200
+DEV_K_BENCH = 25
+K_BUDGET = 100
 CONF_THRESH = 0.30
 LOW_CONF_MIN = 0.15
 IOU_THRESH = 0.50
@@ -98,11 +105,7 @@ def extract_gt_person_boxes(sample: Any, width: int, height: int) -> list[list[f
     for det in dets.detections:
         if det.label == "person":
             rx, ry, rw, rh = det.bounding_box
-            x1 = rx * width
-            y1 = ry * height
-            x2 = (rx + rw) * width
-            y2 = (ry + rh) * height
-            boxes.append([x1, y1, x2, y2])
+            boxes.append([rx * width, ry * height, (rx + rw) * width, (ry + rh) * height])
     return boxes
 
 
@@ -127,6 +130,133 @@ def verify_missed_small_person(
         if best_iou < IOU_THRESH:
             missed_small.append(gt)
     return (len(missed_small) > 0, missed_small)
+
+
+def detect_persons(detector: YOLO, pil_img: Image.Image, device: str) -> tuple[list[list[float]], list[float]]:
+    """Run YOLO26n inference for class 'person' (class 0) and return (boxes_xyxy, scores)."""
+    res = detector.predict(pil_img, conf=LOW_CONF_MIN, classes=[YOLO_PERSON_CLASS], device=device, verbose=False)[0]
+    if res.boxes is None or len(res.boxes) == 0:
+        return ([], [])
+    return (res.boxes.xyxy.cpu().tolist(), res.boxes.conf.cpu().tolist())
+
+
+def detect_tiling_disagreement(
+    detector: YOLO,
+    pil_img: Image.Image,
+    full_boxes: list[list[float]],
+    full_scores: list[float],
+    device: str,
+) -> float:
+    """Run YOLO26n on 2x2 overlapping tiles; count small persons found in tiles but missed in full image."""
+    w, h = pil_img.size
+    mid_x, mid_y = w // 2, h // 2
+    pad_x, pad_y = int(w * 0.08), int(h * 0.08)
+    crops = [
+        (0, 0, min(w, mid_x + pad_x), min(h, mid_y + pad_y)),
+        (max(0, mid_x - pad_x), 0, w, min(h, mid_y + pad_y)),
+        (0, max(0, mid_y - pad_y), min(w, mid_x + pad_x), h),
+        (max(0, mid_x - pad_x), max(0, mid_y - pad_y), w, h),
+    ]
+    full_valid = [b for b, s in zip(full_boxes, full_scores) if s >= CONF_THRESH]
+    disagree_score = 0.0
+
+    for x0, y0, x1, y1 in crops:
+        tile = pil_img.crop((x0, y0, x1, y1))
+        t_boxes, t_scores = detect_persons(detector, tile, device)
+        for tb, ts in zip(t_boxes, t_scores):
+            if ts < CONF_THRESH:
+                continue
+            gx1, gy1, gx2, gy2 = tb[0] + x0, tb[1] + y0, tb[2] + x0, tb[3] + y0
+            gbox = [gx1, gy1, gx2, gy2]
+            if not is_small_person(gbox):
+                continue
+            best_iou = max((compute_iou(gbox, fb) for fb in full_valid), default=0.0)
+            if best_iou < IOU_THRESH:
+                disagree_score += ts
+    return disagree_score
+
+
+def compute_features_for_split(
+    records: list[dict[str, Any]],
+    detector: YOLO,
+    clip_model: Any,
+    clip_preprocess: Any,
+    pos_feat: torch.Tensor,
+    neg_feat: torch.Tensor,
+    device: str,
+    dev_error_centroid: torch.Tensor | None = None,
+) -> list[dict[str, Any]]:
+    """Extract GT-free signals for every image in a split."""
+    feats: list[dict[str, Any]] = []
+    for rec in records:
+        sid = rec["sample_id"]
+        pil_img = Image.open(rec["filepath"]).convert("RGB")
+        gray = cv2.cvtColor(np.array(pil_img), cv2.COLOR_RGB2GRAY)
+        lap_var = float(cv2.Laplacian(gray, cv2.CV_64F).var())
+        phash_val = imagehash.phash(pil_img)
+
+        with torch.no_grad():
+            c_in = clip_preprocess(pil_img).unsqueeze(0).to(device)
+            img_feat = clip_model.encode_image(c_in)
+            img_feat = img_feat / img_feat.norm(dim=-1, keepdim=True)
+            pos_sim = float((img_feat @ pos_feat.T).mean().item())
+            neg_sim = float((img_feat @ neg_feat.T).mean().item())
+            clip_net = pos_sim - 0.3 * neg_sim
+            knn_sim = float((img_feat @ dev_error_centroid.T).item()) if dev_error_centroid is not None else clip_net
+
+        p_boxes, p_scores = detect_persons(detector, pil_img, device)
+        low_cnt = sum(1 for s in p_scores if LOW_CONF_MIN <= s < 0.45)
+        low_conf_score = sum(s for s in p_scores if LOW_CONF_MIN <= s < 0.45)
+        tiling_score = detect_tiling_disagreement(detector, pil_img, p_boxes, p_scores, device)
+        blur_penalty = 1.0 if lap_var < BLUR_MIN_VAR else 0.0
+
+        feats.append({
+            "sample_id": sid,
+            "img_feat": img_feat.cpu(),
+            "p_boxes": p_boxes,
+            "p_scores": p_scores,
+            "phash": phash_val,
+            "lap_var": lap_var,
+            "m1_clip_zeroshot": clip_net - blur_penalty,
+            "m2_yolo_lowconf": (0.5 * (1.0 if low_cnt > 0 else 0.0) + low_conf_score) - blur_penalty,
+            "m3_tiling_disagreement": tiling_score - blur_penalty,
+            "m4_dev_knn_clip": knn_sim - blur_penalty,
+        })
+
+    # Normalize each raw feature across the split to [0, 1] for fair ensemble
+    keys = ["m1_clip_zeroshot", "m2_yolo_lowconf", "m3_tiling_disagreement", "m4_dev_knn_clip"]
+    for f in feats:
+        f["m5_ensemble"] = 0.0
+    for k in keys:
+        vals = [f[k] for f in feats]
+        vmin, vmax = min(vals), max(vals)
+        denom = (vmax - vmin) if (vmax - vmin) > 1e-8 else 1.0
+        for f in feats:
+            f["m5_ensemble"] += (f[k] - vmin) / denom
+    return feats
+
+
+def select_top_k_dedup(feats: list[dict[str, Any]], score_key: str, k_budget: int, use_dedup: bool = True) -> list[str]:
+    ordered = sorted(feats, key=lambda x: (-x[score_key], x["sample_id"]))
+    if not use_dedup:
+        return [x["sample_id"] for x in ordered[:k_budget]]
+
+    selected: list[str] = []
+    kept_hashes: list[Any] = []
+    skipped: list[str] = []
+    for item in ordered:
+        if len(selected) >= k_budget:
+            break
+        if any((item["phash"] - kh) <= PHASH_MAX_DIST for kh in kept_hashes):
+            skipped.append(item["sample_id"])
+            continue
+        selected.append(item["sample_id"])
+        kept_hashes.append(item["phash"])
+    for sid in skipped:
+        if len(selected) >= k_budget:
+            break
+        selected.append(sid)
+    return selected
 
 
 def draw_evidence_figure(
@@ -160,11 +290,8 @@ def draw_evidence_figure(
         if sc < LOW_CONF_MIN:
             continue
         x1, y1, x2, y2 = pb
-        is_high = sc >= CONF_THRESH
-        color = "#FF3333" if is_high else "#FFA500"
-        rect = patches.Rectangle(
-            (x1, y1), x2 - x1, y2 - y1, linewidth=1.6, edgecolor=color, facecolor="none"
-        )
+        color = "#FF3333" if sc >= CONF_THRESH else "#FFA500"
+        rect = patches.Rectangle((x1, y1), x2 - x1, y2 - y1, linewidth=1.6, edgecolor=color, facecolor="none")
         ax.add_patch(rect)
         ax.text(x1, y2 + 10, f"pred {sc:.2f}", color=color, fontsize=8,
                 bbox=dict(facecolor="black", alpha=0.6, pad=1, edgecolor="none"))
@@ -176,14 +303,6 @@ def draw_evidence_figure(
     plt.close(fig)
 
 
-def detect_persons(detector: YOLO, pil_img: Image.Image, device: str) -> tuple[list[list[float]], list[float]]:
-    """Run YOLO26n inference for class 'person' (class 0) and return (boxes_xyxy, scores)."""
-    res = detector.predict(pil_img, conf=LOW_CONF_MIN, classes=[YOLO_PERSON_CLASS], device=device, verbose=False)[0]
-    if res.boxes is None or len(res.boxes) == 0:
-        return ([], [])
-    return (res.boxes.xyxy.cpu().tolist(), res.boxes.conf.cpu().tolist())
-
-
 def run_pipeline(repo_dir: Path, rights_checked_by: str) -> None:
     evidence_dir = repo_dir / "evidence"
     evidence_dir.mkdir(parents=True, exist_ok=True)
@@ -191,7 +310,7 @@ def run_pipeline(repo_dir: Path, rights_checked_by: str) -> None:
     device = "cuda" if torch.cuda.is_available() else "cpu"
     print(f"[INFO] Running on device: {device}")
 
-    # 1. Load 100 COCO-2017 validation samples
+    # 1. Load 1000 COCO-2017 validation samples
     dataset = foz.load_zoo_dataset(
         "coco-2017",
         split="validation",
@@ -201,14 +320,14 @@ def run_pipeline(repo_dir: Path, rights_checked_by: str) -> None:
         seed=SEED,
         include_id=True,
         include_license="url",
-        dataset_name="day16-coco-250",
+        dataset_name="day16-coco-1000",
     )
 
     manifest_rows: list[dict[str, str]] = []
     allowed_records: list[dict[str, Any]] = []
 
     for idx, sample in enumerate(dataset, start=1):
-        sample_id = f"coco-{idx:03d}"
+        sample_id = f"coco-{idx:04d}"
         coco_id = str(sample["coco_id"] if "coco_id" in sample else sample.id)
         lic_raw = sample["license"] if "license" in sample else None
         license_ref, rights_status, share_allowed = classify_license(lic_raw)
@@ -255,9 +374,9 @@ def run_pipeline(repo_dir: Path, rights_checked_by: str) -> None:
             "group_id": "unknown",
         })
 
-    # Assign dev (20) and pool (remaining allowed)
-    allowed_ids_dev = {r["sample_id"] for r in allowed_records[:DEV_COUNT]}
+    dev_records = allowed_records[:DEV_COUNT]
     pool_records = allowed_records[DEV_COUNT:]
+    allowed_ids_dev = {r["sample_id"] for r in dev_records}
     allowed_ids_pool = {r["sample_id"] for r in pool_records}
 
     for row in manifest_rows:
@@ -267,32 +386,21 @@ def run_pipeline(repo_dir: Path, rights_checked_by: str) -> None:
             row["role"] = "pool"
 
     manifest_path = repo_dir / "data_manifest.csv"
-    manifest_fields = list(manifest_rows[0].keys())
     with open(manifest_path, "w", newline="", encoding="utf-8") as f:
-        writer = csv.DictWriter(f, fieldnames=manifest_fields)
+        writer = csv.DictWriter(f, fieldnames=list(manifest_rows[0].keys()))
         writer.writeheader()
         writer.writerows(manifest_rows)
-    print(f"[INFO] Wrote {len(manifest_rows)} rows to {manifest_path} (dev={len(allowed_ids_dev)}, pool={len(pool_records)})")
+    print(f"[INFO] Wrote {len(manifest_rows)} rows to {manifest_path} (dev={len(dev_records)}, pool={len(pool_records)})")
 
-    # Separate hidden GT from pool (never used during ranking!)
-    pool_gt_hidden: dict[str, list[list[float]]] = {
-        r["sample_id"]: r["gt_person_boxes"] for r in pool_records
-    }
+    # Separate hidden GT from pool (never accessed until post-lock evaluation!)
+    pool_gt_hidden: dict[str, list[list[float]]] = {r["sample_id"]: r["gt_person_boxes"] for r in pool_records}
     pool_meta: dict[str, dict[str, Any]] = {
-        r["sample_id"]: {k: v for k, v in r.items() if k != "gt_person_boxes"}
-        for r in pool_records
+        r["sample_id"]: {k: v for k, v in r.items() if k != "gt_person_boxes"} for r in pool_records
     }
 
-    k_actual = min(K_BUDGET, len(pool_records))
-
-    # 2. Baseline: Random Sampling (seed=16)
-    pool_ids = sorted(pool_meta.keys())
-    baseline_ids = random.Random(SEED).sample(pool_ids, k_actual)
-
-    # 3. Proposed: ImageHash + Blur + CLIP + YOLO26n (GT-free)
+    # 2. Load YOLO26n and CLIP ViT-B/32
     print("[INFO] Loading YOLO26n (yolo26n.pt) and CLIP ViT-B/32...")
     detector = YOLO("yolo26n.pt")
-
     clip_model, _, clip_preprocess = open_clip.create_model_and_transforms(
         "ViT-B-32", pretrained="laion2b_s34b_b79k", device=device
     )
@@ -305,72 +413,86 @@ def run_pipeline(repo_dir: Path, rights_checked_by: str) -> None:
     ]
     neg_prompts = ["a close-up portrait of a single person or indoor object"]
     with torch.no_grad():
-        pos_tok = tokenizer(pos_prompts).to(device)
-        neg_tok = tokenizer(neg_prompts).to(device)
-        pos_feat = clip_model.encode_text(pos_tok)
+        pos_feat = clip_model.encode_text(tokenizer(pos_prompts).to(device))
         pos_feat = pos_feat / pos_feat.norm(dim=-1, keepdim=True)
-        neg_feat = clip_model.encode_text(neg_tok)
+        neg_feat = clip_model.encode_text(tokenizer(neg_prompts).to(device))
         neg_feat = neg_feat / neg_feat.norm(dim=-1, keepdim=True)
 
-    detector_cache: dict[str, tuple[list[list[float]], list[float]]] = {}
-    scored_candidates: list[dict[str, Any]] = []
+    # 3. Benchmark all 5 strategies on `dev` (allowed!) and auto-pick the best model
+    print("[INFO] Extracting features & benchmarking 5 strategies on `dev`...")
+    dev_feats = compute_features_for_split(dev_records, detector, clip_model, clip_preprocess, pos_feat, neg_feat, device)
+    dev_gt_map = {r["sample_id"]: r["gt_person_boxes"] for r in dev_records}
+    dev_has_error: dict[str, bool] = {}
+    dev_err_embeds: list[torch.Tensor] = []
 
-    for sid in pool_ids:
-        fpath = pool_meta[sid]["filepath"]
-        pil_img = Image.open(fpath).convert("RGB")
-        gray = cv2.cvtColor(np.array(pil_img), cv2.COLOR_RGB2GRAY)
-        lap_var = float(cv2.Laplacian(gray, cv2.CV_64F).var())
-        phash_val = imagehash.phash(pil_img)
+    for f in dev_feats:
+        sid = f["sample_id"]
+        has_err, _ = verify_missed_small_person(dev_gt_map[sid], f["p_boxes"], f["p_scores"])
+        dev_has_error[sid] = has_err
+        if has_err:
+            dev_err_embeds.append(f["img_feat"])
 
-        with torch.no_grad():
-            # CLIP similarity
-            c_in = clip_preprocess(pil_img).unsqueeze(0).to(device)
-            img_feat = clip_model.encode_image(c_in)
-            img_feat = img_feat / img_feat.norm(dim=-1, keepdim=True)
-            pos_sim = float((img_feat @ pos_feat.T).mean().item())
-            neg_sim = float((img_feat @ neg_feat.T).mean().item())
-            clip_net = pos_sim - 0.3 * neg_sim
+    dev_error_centroid: torch.Tensor | None = None
+    if dev_err_embeds:
+        c = torch.cat(dev_err_embeds, dim=0).mean(dim=0, keepdim=True).to(device)
+        dev_error_centroid = c / c.norm(dim=-1, keepdim=True)
+        # Update m4_dev_knn_clip and m5_ensemble on dev for complete benchmark logging
+        for f in dev_feats:
+            f["m4_dev_knn_clip"] = float((f["img_feat"].to(device) @ dev_error_centroid.T).item()) - (1.0 if f["lap_var"] < BLUR_MIN_VAR else 0.0)
 
-        # YOLO26n inference
-        person_boxes, person_scores = detect_persons(detector, pil_img, device)
-        detector_cache[sid] = (person_boxes, person_scores)
-
-        high_cnt = sum(1 for s in person_scores if s >= 0.50)
-        low_cnt = sum(1 for s in person_scores if LOW_CONF_MIN <= s < 0.45)
-
-        blur_penalty = 1.0 if lap_var < BLUR_MIN_VAR else 0.0
-        rank_score = clip_net + 0.15 * (1.0 if low_cnt > 0 else 0.0) - 0.10 * min(high_cnt, 3) - blur_penalty
-
-        scored_candidates.append({
-            "sample_id": sid,
-            "score": rank_score,
-            "clip_only": clip_net,
-            "lowconf_only": float(low_cnt) - 0.1 * float(high_cnt),
-            "phash": phash_val,
-            "lap_var": lap_var,
+    k_dev = min(DEV_K_BENCH, len(dev_records))
+    strategy_keys = [
+        "m1_clip_zeroshot",
+        "m2_yolo_lowconf",
+        "m3_tiling_disagreement",
+        "m4_dev_knn_clip",
+        "m5_ensemble",
+    ]
+    dev_bench_rows: list[dict[str, Any]] = []
+    for skey in strategy_keys:
+        picked = select_top_k_dedup(dev_feats, skey, k_dev, use_dedup=True)
+        hits = sum(1 for sid in picked if dev_has_error[sid])
+        dev_bench_rows.append({
+            "strategy": skey,
+            "dev_hits": hits,
+            "dev_k": k_dev,
+            "dev_precision_pct": round((hits / k_dev) * 100.0, 2) if k_dev > 0 else 0.0,
         })
 
-    # Deterministic sort + phash deduplication
-    scored_candidates.sort(key=lambda x: (-x["score"], x["sample_id"]))
-    proposed_ids: list[str] = []
-    kept_hashes: list[Any] = []
-    skipped_dups: list[str] = []
+    dev_bench_rows.sort(key=lambda x: (-x["dev_hits"], x["strategy"]))
+    best_strategy = dev_bench_rows[0]["strategy"]
+    print(f"[INFO] Auto-selected best strategy on `dev`: {best_strategy} ({dev_bench_rows[0]['dev_precision_pct']}%)")
 
-    for item in scored_candidates:
-        if len(proposed_ids) >= k_actual:
-            break
-        if any((item["phash"] - kh) <= PHASH_MAX_DIST for kh in kept_hashes):
-            skipped_dups.append(item["sample_id"])
-            continue
-        proposed_ids.append(item["sample_id"])
-        kept_hashes.append(item["phash"])
+    with open(evidence_dir / "dev_benchmark.csv", "w", newline="", encoding="utf-8") as f:
+        writer = csv.DictWriter(f, fieldnames=["strategy", "dev_hits", "dev_k", "dev_precision_pct"])
+        writer.writeheader()
+        writer.writerows(dev_bench_rows)
 
-    for sid in skipped_dups:
-        if len(proposed_ids) >= k_actual:
-            break
-        proposed_ids.append(sid)
+    # 4. Run Baseline (Random, seed=16) and all 5 strategies on `pool` (GT-free!)
+    print("[INFO] Running GT-free mining on `pool`...")
+    pool_feats = compute_features_for_split(
+        pool_records, detector, clip_model, clip_preprocess, pos_feat, neg_feat, device, dev_error_centroid
+    )
+    pool_feat_map = {f["sample_id"]: f for f in pool_feats}
+    pool_ids = sorted(pool_meta.keys())
+    k_actual = min(K_BUDGET, len(pool_records))
 
-    # 4. Post-Lock Independent Verification (now open pool_gt_hidden for selected K)
+    baseline_ids = random.Random(SEED).sample(pool_ids, k_actual)
+    strategy_selections: dict[str, list[str]] = {"baseline_random": baseline_ids}
+    for skey in strategy_keys:
+        strategy_selections[skey] = select_top_k_dedup(pool_feats, skey, k_actual, use_dedup=True)
+
+    proposed_ids = strategy_selections[best_strategy]
+
+    # 5. Post-Lock Independent Verification (now open pool_gt_hidden!)
+    pool_has_error: dict[str, bool] = {}
+    pool_missed_gt: dict[str, list[list[float]]] = {}
+    for sid in pool_ids:
+        f = pool_feat_map[sid]
+        has_err, missed_gt = verify_missed_small_person(pool_gt_hidden[sid], f["p_boxes"], f["p_scores"])
+        pool_has_error[sid] = has_err
+        pool_missed_gt[sid] = missed_gt
+
     selected_rows: list[dict[str, str]] = []
     results_summary: dict[str, dict[str, Any]] = {}
     shareable_hits: list[tuple[str, list[list[float]]]] = []
@@ -379,22 +501,14 @@ def run_pipeline(repo_dir: Path, rights_checked_by: str) -> None:
     for method_name, id_list in [("baseline", baseline_ids), ("proposed", proposed_ids)]:
         hits = 0
         for rank_idx, sid in enumerate(id_list, start=1):
-            if sid not in detector_cache:
-                pil_img = Image.open(pool_meta[sid]["filepath"]).convert("RGB")
-                detector_cache[sid] = detect_persons(detector, pil_img, device)
-
-            p_boxes, p_scores = detector_cache[sid]
-            gt_boxes = pool_gt_hidden[sid]
-            has_err, missed_gt = verify_missed_small_person(gt_boxes, p_boxes, p_scores)
+            has_err = pool_has_error[sid]
             if has_err:
                 hits += 1
-
             if method_name == "proposed" and pool_meta[sid]["share_allowed"] == "yes":
                 if has_err:
-                    shareable_hits.append((sid, missed_gt))
+                    shareable_hits.append((sid, pool_missed_gt[sid]))
                 else:
-                    shareable_misses.append((sid, missed_gt))
-
+                    shareable_misses.append((sid, pool_missed_gt[sid]))
             selected_rows.append({
                 "method": method_name,
                 "rank": str(rank_idx),
@@ -402,31 +516,23 @@ def run_pipeline(repo_dir: Path, rights_checked_by: str) -> None:
                 "verified": "true" if has_err else "false",
                 "reference": "README.md",
             })
-
         rate = (hits / k_actual) * 100.0 if k_actual > 0 else 0.0
         results_summary[method_name] = {"hits": hits, "k": k_actual, "rate_pct": round(rate, 2)}
 
-    # 5. Generate 3 shareable evidence figures (up to 2 True Hits + fill remaining to 3 with Failure/Limit cases)
+    # 6. Generate 3 shareable evidence figures
     fig_specs: list[tuple[str, list[list[float]], str, str]] = []
     for i, (sid, m_gt) in enumerate(shareable_hits[:2], start=1):
-        fig_specs.append((sid, m_gt, f"Proposed Hit #{i} (Missed Small Person)", f"evidence/fig_{i:02d}.png"))
+        fig_specs.append((sid, m_gt, f"Proposed ({best_strategy}) Hit #{i}", f"evidence/fig_{i:02d}.png"))
     need_more = 3 - len(fig_specs)
     for j, (sid_fail, m_gt_fail) in enumerate(shareable_misses[:need_more], start=1):
         fig_num = len(fig_specs) + 1
-        fig_specs.append((sid_fail, m_gt_fail, f"Proposed Failure / Limit Case #{j} (No Missed Small Person)", f"evidence/fig_{fig_num:02d}.png"))
+        fig_specs.append((sid_fail, m_gt_fail, f"Proposed ({best_strategy}) Limit Case #{j}", f"evidence/fig_{fig_num:02d}.png"))
 
     ref_map: dict[str, str] = {}
     for sid, m_gt, tag, rel_path in fig_specs:
-        p_boxes, p_scores = detector_cache[sid]
+        f = pool_feat_map[sid]
         draw_evidence_figure(
-            pool_meta[sid]["filepath"],
-            sid,
-            m_gt,
-            pool_gt_hidden[sid],
-            p_boxes,
-            p_scores,
-            tag,
-            repo_dir / rel_path,
+            pool_meta[sid]["filepath"], sid, m_gt, pool_gt_hidden[sid], f["p_boxes"], f["p_scores"], tag, repo_dir / rel_path
         )
         ref_map[sid] = rel_path
 
@@ -434,35 +540,16 @@ def run_pipeline(repo_dir: Path, rights_checked_by: str) -> None:
         if row["method"] == "proposed" and row["sample_id"] in ref_map:
             row["reference"] = ref_map[row["sample_id"]]
 
-    selected_path = evidence_dir / "selected.csv"
-    with open(selected_path, "w", newline="", encoding="utf-8") as f:
+    with open(evidence_dir / "selected.csv", "w", newline="", encoding="utf-8") as f:
         writer = csv.DictWriter(f, fieldnames=["method", "rank", "sample_id", "verified", "reference"])
         writer.writeheader()
         writer.writerows(selected_rows)
 
-    diff_pp = round(results_summary["proposed"]["rate_pct"] - results_summary["baseline"]["rate_pct"], 2)
-
-    # 6. Bonus (+15 pts): Ablation study + Full 2x2 Confusion Matrix across pool (same K, post-lock)
-    # Ground-truth error status for every image in pool (used strictly post-lock for evaluation)
-    pool_has_error: dict[str, bool] = {}
-    for sid in pool_ids:
-        if sid not in detector_cache:
-            pil_img = Image.open(pool_meta[sid]["filepath"]).convert("RGB")
-            detector_cache[sid] = detect_persons(detector, pil_img, device)
-        p_boxes, p_scores = detector_cache[sid]
-        has_err, _ = verify_missed_small_person(pool_gt_hidden[sid], p_boxes, p_scores)
-        pool_has_error[sid] = has_err
-
+    # 7. Full 2x2 Confusion Matrix + Ablation comparison across all 6 methods
     ablation_rows: list[dict[str, Any]] = []
     cm_rows: list[dict[str, Any]] = []
-    ablation_variants = [
-        ("baseline_random", baseline_ids),
-        ("ablation_clip_only", [x["sample_id"] for x in sorted(scored_candidates, key=lambda x: (-x["clip_only"], x["sample_id"]))[:k_actual]]),
-        ("ablation_lowconf_only", [x["sample_id"] for x in sorted(scored_candidates, key=lambda x: (-x["lowconf_only"], x["sample_id"]))[:k_actual]]),
-        ("proposed_full", proposed_ids),
-    ]
-    for v_name, v_ids in ablation_variants:
-        v_set = set(v_ids)
+    for v_name in ["baseline_random"] + strategy_keys:
+        v_set = set(strategy_selections[v_name])
         tp = sum(1 for sid in pool_ids if sid in v_set and pool_has_error[sid])
         fp = sum(1 for sid in pool_ids if sid in v_set and not pool_has_error[sid])
         fn = sum(1 for sid in pool_ids if sid not in v_set and pool_has_error[sid])
@@ -479,6 +566,7 @@ def run_pipeline(repo_dir: Path, rights_checked_by: str) -> None:
             "k": k_actual,
             "rate_pct": prec,
             "diff_vs_baseline_pp": round(prec - results_summary["baseline"]["rate_pct"], 2),
+            "is_auto_selected_proposed": "yes" if v_name == best_strategy else "no",
         })
         cm_rows.append({
             "variant": v_name,
@@ -493,22 +581,22 @@ def run_pipeline(repo_dir: Path, rights_checked_by: str) -> None:
             "specificity_pct": spec,
         })
 
-    ablation_path = evidence_dir / "ablation.csv"
-    with open(ablation_path, "w", newline="", encoding="utf-8") as f:
-        writer = csv.DictWriter(f, fieldnames=["variant", "hits", "k", "rate_pct", "diff_vs_baseline_pp"])
+    with open(evidence_dir / "ablation.csv", "w", newline="", encoding="utf-8") as f:
+        writer = csv.DictWriter(
+            f, fieldnames=["variant", "hits", "k", "rate_pct", "diff_vs_baseline_pp", "is_auto_selected_proposed"]
+        )
         writer.writeheader()
         writer.writerows(ablation_rows)
 
-    cm_path = evidence_dir / "confusion_matrix.csv"
-    with open(cm_path, "w", newline="", encoding="utf-8") as f:
+    with open(evidence_dir / "confusion_matrix.csv", "w", newline="", encoding="utf-8") as f:
         writer = csv.DictWriter(
             f, fieldnames=["variant", "pool_total", "tp", "fp", "fn", "tn", "precision_pct", "recall_pct", "f1_pct", "specificity_pct"]
         )
         writer.writeheader()
         writer.writerows(cm_rows)
 
-    # Plot 2x2 Confusion Matrices for all 4 methods
-    fig_cm, axes = plt.subplots(2, 2, figsize=(11, 9))
+    # Plot 2x3 Confusion Matrices for all 6 methods
+    fig_cm, axes = plt.subplots(2, 3, figsize=(15, 9))
     for ax, cm in zip(axes.flat, cm_rows):
         mat = np.array([[cm["tp"], cm["fp"]], [cm["fn"], cm["tn"]]])
         ax.imshow(mat, cmap="Blues", vmin=0, vmax=max(1, len(pool_ids)))
@@ -517,52 +605,25 @@ def run_pipeline(repo_dir: Path, rights_checked_by: str) -> None:
             for c_i in range(2):
                 val = mat[r_i, c_i]
                 txt_col = "white" if val > len(pool_ids) * 0.45 else "black"
-                ax.text(c_i, r_i, labels_txt[r_i][c_i], ha="center", va="center", color=txt_col, fontsize=11, fontweight="bold")
+                ax.text(c_i, r_i, labels_txt[r_i][c_i], ha="center", va="center", color=txt_col, fontsize=10, fontweight="bold")
         ax.set_xticks([0, 1])
-        ax.set_xticklabels(["Has Error (GT=1)", "No Error (GT=0)"])
+        ax.set_xticklabels(["Has Error (1)", "No Error (0)"])
         ax.set_yticks([0, 1])
-        ax.set_yticklabels([f"Selected (K={k_actual})", "Not Selected"])
+        ax.set_yticklabels([f"Sel (K={k_actual})", "Not Sel"])
+        tag_star = " [SELECTED]" if cm["variant"] == best_strategy else ""
         ax.set_title(
-            f"{cm['variant']}\nPrec@{k_actual}={cm['precision_pct']}% | Rec@{k_actual}={cm['recall_pct']}% | F1={cm['f1_pct']}%",
-            fontsize=10, fontweight="bold"
+            f"{cm['variant']}{tag_star}\nPrec={cm['precision_pct']}% | Rec={cm['recall_pct']}% | F1={cm['f1_pct']}%",
+            fontsize=9.5, fontweight="bold"
         )
     plt.suptitle(f"Day 16 Track A (YOLO26n) — Selection Confusion Matrix (Pool N={len(pool_ids)}, K={k_actual})", fontsize=12, fontweight="bold")
     plt.tight_layout()
     fig_cm.savefig(evidence_dir / "confusion_matrices.png", dpi=150, bbox_inches="tight")
     plt.close(fig_cm)
 
-    # 7. Human Check Template Sheet (for manual verification / audit)
-    hc_rows: list[dict[str, str]] = []
-    for row in selected_rows:
-        sid = row["sample_id"]
-        hc_rows.append({
-            "method": row["method"],
-            "rank": row["rank"],
-            "sample_id": sid,
-            "source_item_id": pool_meta[sid]["source_item_id"],
-            "share_allowed": pool_meta[sid]["share_allowed"],
-            "auto_verified": row["verified"],
-            "human_has_small_person": "",
-            "human_missed_by_detector": "",
-            "human_failure_reason": "",
-            "agreement_with_auto": "",
-            "checked_by": rights_checked_by,
-            "notes": "",
-        })
-    hc_path = evidence_dir / "human_check_sheet.csv"
-    with open(hc_path, "w", newline="", encoding="utf-8") as f:
-        writer = csv.DictWriter(
-            f,
-            fieldnames=[
-                "method", "rank", "sample_id", "source_item_id", "share_allowed",
-                "auto_verified", "human_has_small_person", "human_missed_by_detector",
-                "human_failure_reason", "agreement_with_auto", "checked_by", "notes",
-            ],
-        )
-        writer.writeheader()
-        writer.writerows(hc_rows)
-
+    diff_pp = round(results_summary["proposed"]["rate_pct"] - results_summary["baseline"]["rate_pct"], 2)
     metrics_out = {
+        "auto_selected_strategy": best_strategy,
+        "dev_benchmark": dev_bench_rows,
         "baseline": results_summary["baseline"],
         "proposed": results_summary["proposed"],
         "diff_percentage_points": diff_pp,
@@ -573,20 +634,20 @@ def run_pipeline(repo_dir: Path, rights_checked_by: str) -> None:
     with open(evidence_dir / "metrics_summary.json", "w", encoding="utf-8") as f:
         json.dump(metrics_out, f, indent=2, ensure_ascii=False)
 
-    # Update submission.json status to completed
     sub_path = repo_dir / "submission.json"
     if sub_path.exists():
         with open(sub_path, "r", encoding="utf-8") as f:
             sub_data = json.load(f)
         sub_data["status"] = "completed"
+        sub_data["protocol"]["proposed"]["name"] = f"Auto-selected on dev ({best_strategy}) from 5 candidates + ImageHash dedup"
         with open(sub_path, "w", encoding="utf-8") as f:
             json.dump(sub_data, f, indent=2, ensure_ascii=False)
 
     print("\n=== DAY 16 TRACK A RESULTS ===")
+    print(f"Auto-picked on dev: {best_strategy}")
     print(f"Baseline (Random) : {results_summary['baseline']['hits']}/{k_actual} ({results_summary['baseline']['rate_pct']}%)")
-    print(f"Proposed (Mining) : {results_summary['proposed']['hits']}/{k_actual} ({results_summary['proposed']['rate_pct']}%)")
+    print(f"Proposed ({best_strategy}): {results_summary['proposed']['hits']}/{k_actual} ({results_summary['proposed']['rate_pct']}%)")
     print(f"Difference        : {diff_pp:+.2f} percentage points")
-    print(f"Saved figures     : {[s[3] for s in fig_specs]}")
 
 
 if __name__ == "__main__":
