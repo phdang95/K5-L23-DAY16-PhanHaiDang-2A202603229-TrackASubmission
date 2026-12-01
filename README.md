@@ -40,6 +40,10 @@
 - **Quyền sử dụng & Mô hình:**
   - Ảnh COCO sử dụng theo giấy phép Creative Commons gắn với từng mẫu (ghi chi tiết từng dòng trong `data_manifest.csv`). Chỉ các ảnh có `share_allowed=yes` (CC-BY / CC-BY-SA / Public Domain, không `-ND`) mới được dùng làm ảnh minh họa trong `evidence/`.
   - Mô hình dùng trọng số công khai: `torchvision` `SSDLite320_MobileNet_V3_Large_Weights.DEFAULT` và `open_clip` `ViT-B-32` (`laion2b_s34b_b79k`).
+- **Tính ngẫu nhiên, chống trùng lặp & chống rò rỉ dữ liệu (Zero Leakage):**
+  - *Tính ngẫu nhiên & tái lập:* Tải mẫu COCO với `shuffle=True, seed=16`; `baseline` dùng `random.Random(16).sample()` trên `pool_ids` đã `sorted()`, còn `proposed` chạy tất định (`seed=null`, tie-break theo `sample_id`).
+  - *Chống trùng lặp (`ImageHash`):* Hàm `select_top_k_dedup()` dùng perceptual hash (`imagehash.phash`), bỏ qua ảnh có khoảng cách Hamming `<= 5` so với các ảnh đã chọn để tránh trùng cảnh và tăng độ phủ.
+  - *Chặn Data Leak & Toàn vẹn dữ liệu (`SHA-256`):* Nhãn GT của `pool` tách riêng vào `pool_gt_hidden` và chỉ mở sau khi khóa danh sách `K = 100`; việc tự động chọn mô hình thực hiện hoàn toàn trên `dev` (`200` ảnh). Đồng thời mỗi ảnh được băm `SHA-256` (12 ký tự đầu trong cột `checksum` của `data_manifest.csv`) để khóa toàn vẹn tệp ảnh và kiểm tra trùng mức byte giữa các tập.
 
 ### Cài đặt và chạy lại
 
